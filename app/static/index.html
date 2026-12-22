@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <title>Документы и вопросы</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/app.js" defer></script>
+</head>
+<body>
+<main class="page layout">
+    <section class="block documents-block" aria-labelledby="documents-title">
+        <h1 id="documents-title">Документы</h1>
+        <form id="upload-form" class="form-stack" enctype="multipart/form-data">
+            <div class="file-picker">
+                <input id="file-input" name="file" type="file" class="visually-hidden"
+                       accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                       multiple>
+                <label id="file-button" for="file-input" class="file-button">Выбрать файлы</label>
+                <span id="file-name" class="file-name" aria-live="polite">Файл не выбран</span>
+            </div>
+            <button id="upload-button" type="submit">Загрузить</button>
+        </form>
+        <div id="upload-status" class="status" role="status" aria-live="polite" hidden></div>
+        <p id="documents-empty" class="empty-state">Документы ещё не загружены</p>
+        <ul id="documents-list" class="documents-list"
+            aria-label="Список загруженных документов"></ul>
+    </section>
+
+    <section class="block chat-block" aria-labelledby="ask-title">
+        <h2 id="ask-title">Вопросы по документам</h2>
+        <form id="ask-form" class="form-stack ask-form">
+            <label for="question-input">Ваш вопрос</label>
+            <textarea id="question-input" name="question" rows="3" maxlength="2000"
+                      placeholder="Например: что говорится в документе о ..."></textarea>
+            <button id="ask-button" type="submit">Отправить</button>
+        </form>
+        <div id="ask-status" class="status" role="status" aria-live="polite" hidden>Ищу ответ…</div>
+        <div id="ask-error" class="error" role="alert" hidden></div>
+        <div id="chat" class="answer-area" role="log" aria-live="polite"
+             aria-label="Ответ на вопрос">
+            <p id="chat-empty" class="empty-state">Задайте вопрос по загруженным документам</p>
+        </div>
+    </section>
+</main>
+</body>
+</html>
