@@ -17,7 +17,7 @@
 ### Проект и виртуальное окружение
 
 ```powershell
-git clone https://github.com/myataqt/myataqt-TestTask.git testTask
+git clone https://github.com/myataqt/TestTask.git testTask
 cd testTask
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
