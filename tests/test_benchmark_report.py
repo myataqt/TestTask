@@ -137,4 +137,3 @@ def test_committed_report_matches_generated_from_raw_results():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "docs/BENCHMARK_REPORT.md" in readme
     assert (ROOT / "docs" / "work_summary.docx").is_file()
-    assert (ROOT / "docs" / "benchmark_summary.docx").is_file()

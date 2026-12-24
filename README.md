@@ -1,6 +1,6 @@
 Тестовое локальное приложение для ответа на вопросы по загруженным документам: загружаешь `.docx`, задаёшь вопрос и получаешь ответ по тексту документов. Под ответом — источники с кусками текста, из которых он собран, и ссылкой на документ с подсветкой нужного фрагмента.
 
-Итоговый отчёт по результатам тестирования RAG-системы на бенчмарке `50×5` — в [`docs/BENCHMARK_REPORT.md`](docs/BENCHMARK_REPORT.md) (формируется из сырых результатов скриптом `scripts/summarize_benchmark.py`); сырые результаты прогона — в [`docs/benchmark_raw_results.jsonl`](docs/benchmark_raw_results.jsonl). Тот же итоговый отчёт в формате Word для отправки работодателю — в [`docs/benchmark_summary.docx`](docs/benchmark_summary.docx).
+Итоговый отчёт по результатам тестирования RAG-системы на бенчмарке `50×5` — в [`docs/BENCHMARK_REPORT.md`](docs/BENCHMARK_REPORT.md) (формируется из сырых результатов скриптом `scripts/summarize_benchmark.py`); сырые результаты прогона — в [`docs/benchmark_raw_results.jsonl`](docs/benchmark_raw_results.jsonl).
 
 ## Требования к окружению
 
