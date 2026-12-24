@@ -397,12 +397,13 @@ class LocalLlamaLLM:
     def generate(self, messages: Sequence[dict[str, str]]) -> str:
         if self._client is None:
             raise RuntimeError("llama-server не запущен")
-        # Низкая температура — чтобы ответы были стабильными и ближе к тексту документов.
-        # stream=False: нам нужен ответ целиком, а не по частям.
+        # Детерминированное декодирование: ответы должны быть стабильными,
+        # а не плавать от запуска к запуску.
         payload = {
             "messages": [dict(message) for message in messages],
-            "temperature": 0.1,
-            "top_p": 0.9,
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 42,
             "max_tokens": 512,
             "stream": False,
             "chat_template_kwargs": {"enable_thinking": False},

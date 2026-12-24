@@ -15,8 +15,8 @@ class Retriever:
         embedder,
         reranker,
         *,
-        candidate_k: int = 8,
-        source_n: int = 4,
+        candidate_k: int = 32,
+        source_n: int = 6,
         min_score: float = DEFAULT_RERANKER_MIN_SCORE,
     ) -> None:
         # Проверяем настройки сразу, чтобы не получить странное поведение при поиске.

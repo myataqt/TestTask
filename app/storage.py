@@ -11,6 +11,8 @@ from pathlib import Path
 # ordinal — внутренний номер фрагмента с нуля; пользователю показываем ordinal + 1.
 # ON DELETE CASCADE удаляет фрагменты вместе с документом.
 # Имя файла уникально, поэтому повторная загрузка того же файла заменяет старую версию.
+# index_version=0 означает, что документ загружен прежней версией чанкера и требует перезагрузки.
+CURRENT_INDEX_VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -18,7 +20,8 @@ CREATE TABLE IF NOT EXISTS documents (
     size_bytes INTEGER NOT NULL,
     uploaded_at TEXT NOT NULL,
     sha256 TEXT NOT NULL,
-    chunk_count INTEGER NOT NULL
+    chunk_count INTEGER NOT NULL,
+    index_version INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -42,6 +45,11 @@ class StoredDocument:
     uploaded_at: str
     sha256: str
     chunk_count: int
+    index_version: int = 0
+
+    @property
+    def needs_reindex(self) -> bool:
+        return self.index_version < CURRENT_INDEX_VERSION
 
 
 @dataclass(frozen=True)
@@ -72,6 +80,15 @@ class Storage:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as conn:
             conn.executescript(SCHEMA)
+            # Миграция старой базы: добавляем столбец версии индекса без потери данных.
+            columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+            }
+            if "index_version" not in columns:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN index_version INTEGER NOT NULL DEFAULT 0"
+                )
             conn.commit()
 
     @contextmanager
@@ -95,6 +112,7 @@ class Storage:
             uploaded_at=str(row["uploaded_at"]),
             sha256=str(row["sha256"]),
             chunk_count=int(row["chunk_count"]),
+            index_version=int(row["index_version"]),
         )
 
     def save_document(
@@ -107,6 +125,7 @@ class Storage:
         chunks: Sequence[str],
         embeddings: Sequence[Sequence[float]],
         on_before_commit: Callable[[StoredDocument], None] | None = None,
+        index_version: int = CURRENT_INDEX_VERSION,
     ) -> StoredDocument:
         if not filename:
             raise ValueError("Имя файла не может быть пустым")
@@ -128,10 +147,10 @@ class Storage:
                 conn.execute("DELETE FROM documents WHERE id = ?", (existing["id"],))
             cursor = conn.execute(
                 """
-                INSERT INTO documents (filename, size_bytes, uploaded_at, sha256, chunk_count)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO documents (filename, size_bytes, uploaded_at, sha256, chunk_count, index_version)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (filename, size_bytes, uploaded_at, sha256, len(chunks)),
+                (filename, size_bytes, uploaded_at, sha256, len(chunks), int(index_version)),
             )
             document_id = int(cursor.lastrowid)
             conn.executemany(

@@ -1,7 +1,39 @@
-.venv/
-__pycache__/
-*.pyc
+# Секреты и локальные настройки
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Данные и модели проекта
 data/
 models/
 *.log
+*.gguf
+*.db
+*.sqlite*
+
+# Временные файлы и IDE
+tmp/
+temp/
+.cache/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -9,6 +9,7 @@ const elements = {
     fileName: document.getElementById("file-name"),
     uploadButton: document.getElementById("upload-button"),
     uploadStatus: document.getElementById("upload-status"),
+    reindexWarning: document.getElementById("reindex-warning"),
     documentsEmpty: document.getElementById("documents-empty"),
     documentsList: document.getElementById("documents-list"),
     chat: document.getElementById("chat"),
@@ -84,6 +85,7 @@ async function extractError(response, fallback) {
 // Текст выводим через textContent, чтобы имя файла не могло сломать разметку.
 function renderDocuments() {
     elements.documentsList.replaceChildren();
+    elements.reindexWarning.hidden = !documents.some((doc) => doc.needs_reindex);
     if (!documents.length) {
         elements.documentsEmpty.textContent = DOCUMENTS_EMPTY_TEXT;
         elements.documentsEmpty.hidden = false;

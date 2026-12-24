@@ -9,7 +9,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.chunking import DocumentExtractionError, chunk_text, extract_docx_text
+from app.chunking import DocumentExtractionError, chunk_docx
 from app.config import Settings
 from app.storage import Storage, StoredDocument
 
@@ -113,17 +113,15 @@ class DocumentService:
         if not data:
             raise DocumentValidationError("Файл пустой.")
 
-        # 2. Достаём текст и режем его на фрагменты.
+        # 2. Извлекаем структуру документа и режем его на контекстные фрагменты.
         try:
-            extracted = extract_docx_text(data)
+            chunks = chunk_docx(
+                data,
+                chunk_size=self.settings.chunk_size,
+                filename=name,
+            )
         except DocumentExtractionError as exc:
             raise DocumentValidationError(str(exc)) from exc
-
-        chunks = chunk_text(
-            extracted,
-            chunk_size=self.settings.chunk_size,
-            overlap=self.settings.chunk_overlap,
-        )
         if not chunks:
             raise DocumentValidationError("Не удалось извлечь текст из документа .docx.")
 

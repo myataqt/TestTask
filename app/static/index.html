@@ -22,6 +22,9 @@
             <button id="upload-button" type="submit">Загрузить</button>
         </form>
         <div id="upload-status" class="status" role="status" aria-live="polite" hidden></div>
+        <p id="reindex-warning" class="reindex-warning" role="status" hidden>
+            Документы загружены старой версией индекса. Загрузите их .docx заново, чтобы обновить контекст фрагментов.
+        </p>
         <p id="documents-empty" class="empty-state">Документы ещё не загружены</p>
         <ul id="documents-list" class="documents-list"
             aria-label="Список загруженных документов"></ul>
