@@ -416,7 +416,7 @@ def test_must_not_contain_keywords_fails_answer_pass():
     assert bad["answer_pass"] is False
 
 
-def test_control_question_about_transfer_requires_explicit_article_33_or_321():
+def test_control_question_about_transfer_uses_generic_article_or_doc_mention():
     item = make_item(
         expected_doc="Трудовой кодекс",
         expected_articles=["33", "321"],
@@ -424,7 +424,6 @@ def test_control_question_about_transfer_requires_explicit_article_33_or_321():
             "Нет. Перевод в другую местность допускается только с согласия работника."
         ),
         must_contain_keywords=["согласия", "только"],
-        require_article_mention=True,
     )
     source = make_source(
         TK,
@@ -434,14 +433,6 @@ def test_control_question_about_transfer_requires_explicit_article_33_or_321():
         item,
         {
             "answer": "Нет, согласно Трудовому кодексу перевод допускается только с согласия работника.",
-            "sources": [source],
-        },
-        1.0,
-    )
-    article_30_only = benchmark.compute_metrics(
-        item,
-        {
-            "answer": "Нет, согласно статье 30 Трудового кодекса перевод допускается только с согласия работника.",
             "sources": [source],
         },
         1.0,
@@ -462,15 +453,23 @@ def test_control_question_about_transfer_requires_explicit_article_33_or_321():
         },
         1.0,
     )
+    no_reference = benchmark.compute_metrics(
+        item,
+        {
+            "answer": "Нет, перевод допускается только с согласия работника.",
+            "sources": [source],
+        },
+        1.0,
+    )
 
-    assert doc_only["article_or_doc_mentioned"] is False
-    assert doc_only["answer_pass"] is False
-    assert article_30_only["article_or_doc_mentioned"] is False
-    assert article_30_only["answer_pass"] is False
+    assert doc_only["article_or_doc_mentioned"] is True
+    assert doc_only["answer_pass"] is True
     assert article_33["article_or_doc_mentioned"] is True
     assert article_33["answer_pass"] is True
     assert article_321["article_or_doc_mentioned"] is True
     assert article_321["answer_pass"] is True
+    assert no_reference["article_or_doc_mentioned"] is False
+    assert no_reference["answer_pass"] is False
 
 
 def test_norm_verdict_ignores_inner_negation_but_rejects_negative_lead():
@@ -580,3 +579,252 @@ def test_load_dataset_rejects_invalid_items(tmp_path, mutate):
 
     with pytest.raises(ValueError):
         benchmark.load_dataset(path)
+
+
+def test_dataset_id_6_has_no_require_article_mention_special_case():
+    dataset = benchmark.load_dataset(ROOT / "tests" / "eval_dataset_50.json")
+    item = next(entry for entry in dataset if int(entry["id"]) == 6)
+
+    assert "require_article_mention" not in item
+    assert item["expected_doc"] == "Трудовой кодекс"
+    assert item["expected_articles"] == ["33", "321"]
+
+
+def test_parse_question_ids_accepts_csv_and_preserves_requested_ids():
+    dataset = [make_item(id=1), make_item(id=2), make_item(id=3)]
+
+    assert benchmark.parse_question_ids("3, 1", dataset) == [3, 1]
+
+
+@pytest.mark.parametrize(
+    ("raw", "message_part"),
+    [
+        ("", "непустой"),
+        ("1,,2", "пустой"),
+        ("0", "положительным"),
+        ("-1", "положительным"),
+        ("abc", "Некорректный"),
+        ("1,1", "повторяется"),
+        ("99", "отсутствует"),
+    ],
+)
+def test_parse_question_ids_rejects_invalid_values(raw, message_part):
+    dataset = [make_item(id=1), make_item(id=2)]
+
+    with pytest.raises(ValueError) as exc_info:
+        benchmark.parse_question_ids(raw, dataset)
+
+    assert message_part in str(exc_info.value)
+
+
+def _write_jsonl(path: Path, records: list[dict], *, trailing_newline: bool = True) -> None:
+    content = "\n".join(json.dumps(record, ensure_ascii=False) for record in records)
+    if trailing_newline:
+        content += "\n"
+    path.write_text(content, encoding="utf-8")
+
+
+def test_merge_jsonl_results_replaces_only_selected_questions(tmp_path):
+    dataset = [make_item(id=1), make_item(id=2), make_item(id=3)]
+    target = tmp_path / "raw.jsonl"
+    original = []
+    for run in range(1, 3):
+        for item in dataset:
+            original.append(
+                {
+                    "run": run,
+                    "question_id": item["id"],
+                    "question": item["question"],
+                    "answer": f"old-{run}-{item['id']}",
+                }
+            )
+    _write_jsonl(target, original)
+    untouched_before = [
+        line
+        for line in target.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["question_id"] != 2
+    ]
+    staged = tmp_path / "staged.jsonl"
+    new_records = [
+        {
+            "run": run,
+            "question_id": 2,
+            "question": dataset[1]["question"],
+            "answer": f"new-{run}-2",
+        }
+        for run in range(1, 3)
+    ]
+    _write_jsonl(staged, new_records)
+
+    merged_total = benchmark.merge_jsonl_results(target, staged, dataset, {2}, runs=2)
+
+    assert merged_total == 6
+    lines = [line for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
+    untouched_after = [
+        line for line in lines if json.loads(line)["question_id"] != 2
+    ]
+    assert untouched_after == untouched_before
+    by_key = {
+        (entry["run"], entry["question_id"]): entry
+        for entry in (json.loads(line) for line in lines)
+    }
+    assert by_key[(1, 2)]["answer"] == "new-1-2"
+    assert by_key[(2, 2)]["answer"] == "new-2-2"
+    assert by_key[(1, 1)]["answer"] == "old-1-1"
+
+
+def test_merge_jsonl_results_is_idempotent(tmp_path):
+    dataset = [make_item(id=1), make_item(id=2)]
+    target = tmp_path / "raw.jsonl"
+    records = [
+        {"run": run, "question_id": item["id"], "question": item["question"], "answer": "x"}
+        for run in range(1, 2)
+        for item in dataset
+    ]
+    _write_jsonl(target, records)
+    staged = tmp_path / "staged.jsonl"
+    staged_records = [
+        {"run": 1, "question_id": 1, "question": dataset[0]["question"], "answer": "y"}
+    ]
+    _write_jsonl(staged, staged_records)
+
+    benchmark.merge_jsonl_results(target, staged, dataset, {1}, runs=1)
+    first = target.read_text(encoding="utf-8")
+    benchmark.merge_jsonl_results(target, staged, dataset, {1}, runs=1)
+
+    assert target.read_text(encoding="utf-8") == first
+
+
+def test_merge_jsonl_results_rejects_bad_staged_without_touching_target(tmp_path):
+    dataset = [make_item(id=1), make_item(id=2)]
+    target = tmp_path / "raw.jsonl"
+    records = [
+        {"run": 1, "question_id": item["id"], "question": item["question"], "answer": "x"}
+        for item in dataset
+    ]
+    _write_jsonl(target, records)
+    before = target.read_text(encoding="utf-8")
+    staged = tmp_path / "staged.jsonl"
+    _write_jsonl(
+        staged,
+        [{"run": 1, "question_id": 1, "question": dataset[0]["question"], "error": "boom"}],
+    )
+
+    with pytest.raises(ValueError):
+        benchmark.merge_jsonl_results(target, staged, dataset, {1}, runs=1)
+
+    assert target.read_text(encoding="utf-8") == before
+
+
+def test_main_question_ids_and_merge_into_updates_only_selected_questions(tmp_path, monkeypatch):
+    dataset = [
+        make_item(id=1, question="Вопрос 1"),
+        make_item(id=2, question="Вопрос 2"),
+        make_item(id=3, question="Вопрос 3"),
+    ]
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps(dataset, ensure_ascii=False), encoding="utf-8")
+    target = tmp_path / "raw.jsonl"
+    initial = [
+        {"run": run, "question_id": item["id"], "question": item["question"], "answer": "old"}
+        for run in range(1, 3)
+        for item in dataset
+    ]
+    _write_jsonl(target, initial)
+    staged = tmp_path / "staged.jsonl"
+    calls: list[str] = []
+
+    def fake_ask(base_url, question):
+        calls.append(question)
+        return 200, {
+            "answer": "Нет, только с согласия работника, статья 321.",
+            "sources": [
+                make_source(
+                    TK,
+                    "Документ: «Трудовой кодекс Республики Беларусь». Статья 321. Временный перевод",
+                )
+            ],
+        }
+
+    monkeypatch.setattr(benchmark, "ask_api", fake_ask)
+    exit_code = benchmark.main(
+        [
+            "--dataset",
+            str(dataset_path),
+            "--runs",
+            "2",
+            "--question-ids",
+            "3,1",
+            "--output",
+            str(staged),
+            "--merge-into",
+            str(target),
+        ]
+    )
+
+    assert exit_code == 0
+    assert calls == ["Вопрос 1", "Вопрос 3", "Вопрос 1", "Вопрос 3"]
+    merged = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(merged) == 6
+    by_key = {(entry["run"], entry["question_id"]): entry for entry in merged}
+    assert by_key[(1, 1)]["answer"].startswith("Нет")
+    assert by_key[(2, 3)]["answer"].startswith("Нет")
+    assert by_key[(1, 2)]["answer"] == "old"
+    assert by_key[(2, 2)]["answer"] == "old"
+
+
+def test_main_merge_into_without_explicit_output_creates_staging_and_cleans_it(
+    tmp_path, monkeypatch
+):
+    dataset = [make_item(id=1, question="Вопрос 1"), make_item(id=2, question="Вопрос 2")]
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps(dataset, ensure_ascii=False), encoding="utf-8")
+    target = tmp_path / "raw.jsonl"
+    initial = [
+        {"run": run, "question_id": item["id"], "question": item["question"], "answer": "old"}
+        for run in range(1, 2)
+        for item in dataset
+    ]
+    _write_jsonl(target, initial)
+
+    def fake_ask(base_url, question):
+        return 200, {"answer": "Нет, только с согласия работника.", "sources": []}
+
+    monkeypatch.setattr(benchmark, "ask_api", fake_ask)
+    exit_code = benchmark.main(
+        [
+            "--dataset",
+            str(dataset_path),
+            "--runs",
+            "1",
+            "--question-ids",
+            "1",
+            "--merge-into",
+            str(target),
+        ]
+    )
+
+    assert exit_code == 0
+    leftovers = list(tmp_path.glob(".raw.jsonl.staged.*"))
+    assert leftovers == []
+    merged = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
+    by_key = {(entry["run"], entry["question_id"]): entry for entry in merged}
+    assert by_key[(1, 1)]["answer"].startswith("Нет")
+    assert by_key[(1, 2)]["answer"] == "old"
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--question-ids", "1", "--limit", "1"],
+        ["--merge-into", "raw.jsonl", "--resume"],
+    ],
+)
+def test_main_rejects_incompatible_flags(tmp_path, extra_args):
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(
+        json.dumps([make_item(id=1)], ensure_ascii=False), encoding="utf-8"
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        benchmark.main(["--dataset", str(dataset_path), *extra_args, "--output", str(tmp_path / "out.jsonl")])
+    assert exc_info.value.code == 2

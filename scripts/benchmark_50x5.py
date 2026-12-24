@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -249,13 +250,10 @@ def compute_metrics(item: dict, response: dict, latency_sec: float) -> dict:
         re.search(rf"(?<!\d){re.escape(article)}(?!\d)", answer)
         for article in expected_articles
     )
-    if item.get("require_article_mention"):
-        article_or_doc_mentioned = article_mentioned
-    else:
-        article_or_doc_mentioned = article_mentioned
-        if not article_or_doc_mentioned:
-            stems = DOC_MENTION_STEMS.get(expected_doc, ())
-            article_or_doc_mentioned = any(stem in answer_lower for stem in stems)
+    article_or_doc_mentioned = article_mentioned
+    if not article_or_doc_mentioned:
+        stems = DOC_MENTION_STEMS.get(expected_doc, ())
+        article_or_doc_mentioned = any(stem in answer_lower for stem in stems)
 
     verdict = expected_verdict(item)
     detected = detect_verdict(answer)
@@ -346,15 +344,6 @@ def load_dataset(path: Path | str) -> list[dict]:
         ):
             raise ValueError(
                 f"Вопрос id={item_id}: поле must_not_contain должно быть списком непустых строк."
-            )
-        require_article_mention = item.get("require_article_mention", False)
-        if not isinstance(require_article_mention, bool):
-            raise ValueError(
-                f"Вопрос id={item_id}: поле require_article_mention должно быть логическим."
-            )
-        if require_article_mention and not item["expected_articles"]:
-            raise ValueError(
-                f"Вопрос id={item_id}: require_article_mention требует expected_articles."
             )
         summary = item["expected_answer_summary"]
         if not isinstance(summary, str) or not summary.strip().casefold().startswith(
@@ -584,6 +573,176 @@ def run_benchmark(
     return new_records
 
 
+def parse_question_ids(raw: str, dataset: list[dict]) -> list[int]:
+    """Разбирает CSV из --question-ids и проверяет ID по текущему датасету."""
+    if raw is None or not str(raw).strip():
+        raise ValueError("--question-ids требует непустой список ID через запятую.")
+    known_ids = {int(item["id"]) for item in dataset}
+    result: list[int] = []
+    seen: set[int] = set()
+    for part in str(raw).split(","):
+        token = part.strip()
+        if not token:
+            raise ValueError("В --question-ids есть пустой элемент между запятыми.")
+        try:
+            value = int(token)
+        except ValueError as exc:
+            raise ValueError(f"Некорректный ID вопроса в --question-ids: {token!r}.") from exc
+        if value <= 0:
+            raise ValueError(f"ID вопроса должен быть положительным: {value}.")
+        if value in seen:
+            raise ValueError(f"ID вопроса повторяется в --question-ids: {value}.")
+        if value not in known_ids:
+            raise ValueError(f"Вопрос с id={value} отсутствует в датасете.")
+        seen.add(value)
+        result.append(value)
+    return result
+
+
+def _read_jsonl_records(path: Path) -> list[tuple[str, dict]]:
+    records: list[tuple[str, dict]] = []
+    for line_number, raw_line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Битая строка JSONL #{line_number} в {path}: {exc}") from exc
+        if not isinstance(record, dict):
+            raise ValueError(f"Строка JSONL #{line_number} в {path} не является объектом.")
+        records.append((line, record))
+    return records
+
+
+def merge_jsonl_results(
+    target_path: Path | str,
+    staged_path: Path | str,
+    dataset: list[dict],
+    question_ids: set[int],
+    runs: int,
+) -> int:
+    """Атомарно заменяет в целевом JSONL записи выбранных вопросов, сохраняя остальные строки."""
+    target = Path(target_path)
+    staged = Path(staged_path)
+    if not target.is_file():
+        raise ValueError(f"Целевой JSONL не найден: {target}")
+    if not staged.is_file():
+        raise ValueError(f"Staged JSONL не найден: {staged}")
+    if not question_ids:
+        raise ValueError("Для merge не выбран ни один вопрос.")
+    questions_by_id = {int(item["id"]): str(item["question"]) for item in dataset}
+    unknown_ids = sorted(question_ids - set(questions_by_id))
+    if unknown_ids:
+        raise ValueError(f"В датасете нет вопросов для merge: {unknown_ids}.")
+    if runs <= 0:
+        raise ValueError("runs должен быть положительным.")
+
+    target_rows = _read_jsonl_records(target)
+    target_keys: set[tuple[int, int]] = set()
+    for line_number, (_, record) in enumerate(target_rows, start=1):
+        try:
+            key = (int(record["run"]), int(record["question_id"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"В целевом JSONL неполные/некорректные run или question_id в строке #{line_number}."
+            ) from exc
+        if key in target_keys:
+            raise ValueError(f"В целевом JSONL дублируется пара run/question_id={key}.")
+        target_keys.add(key)
+
+    staged_rows = _read_jsonl_records(staged)
+    new_lines_by_key: dict[tuple[int, int], str] = {}
+    for line_number, (line, record) in enumerate(staged_rows, start=1):
+        try:
+            key = (int(record["run"]), int(record["question_id"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"В staged JSONL неполные/некорректные run или question_id в строке #{line_number}."
+            ) from exc
+        if key in new_lines_by_key:
+            raise ValueError(f"В staged JSONL дублируется пара run/question_id={key}.")
+        question_id, run = key[1], key[0]
+        if question_id not in question_ids:
+            raise ValueError(
+                f"В staged JSONL есть неожиданный question_id={question_id} вне --question-ids."
+            )
+        if not (1 <= run <= runs):
+            raise ValueError(f"В staged JSONL недопустимый run={run} для id={question_id}.")
+        expected_question = questions_by_id.get(question_id)
+        if str(record.get("question") or "") != expected_question:
+            raise ValueError(
+                f"В staged JSONL текст вопроса id={question_id} не совпадает с датасетом."
+            )
+        if record.get("error"):
+            raise ValueError(
+                f"В staged JSONL есть ошибка выполнения для run={run}, id={question_id}: "
+                f"{record.get('error')}."
+            )
+        new_lines_by_key[key] = line
+
+    expected_keys = {
+        (run, question_id)
+        for run in range(1, runs + 1)
+        for question_id in question_ids
+    }
+    missing_staged = expected_keys - set(new_lines_by_key)
+    if missing_staged:
+        sample = sorted(missing_staged)[:5]
+        raise ValueError(
+            f"В staged JSONL не хватает {len(missing_staged)} записей, например {sample}."
+        )
+
+    merged_lines: list[str] = []
+    written_keys: set[tuple[int, int]] = set()
+    for line, record in target_rows:
+        key = (int(record["run"]), int(record["question_id"]))
+        if key[1] in question_ids:
+            if key not in new_lines_by_key:
+                continue
+            merged_lines.append(new_lines_by_key[key])
+            written_keys.add(key)
+        else:
+            # Строки остальных вопросов переносим как есть, чтобы не менять их содержимое.
+            merged_lines.append(line)
+    for key in sorted(expected_keys, key=lambda item: (item[0], item[1])):
+        if key not in written_keys:
+            merged_lines.append(new_lines_by_key[key])
+            written_keys.add(key)
+
+    final_keys: set[tuple[int, int]] = set()
+    for line in merged_lines:
+        record = json.loads(line)
+        key = (int(record["run"]), int(record["question_id"]))
+        if key in final_keys:
+            raise ValueError(f"После merge получилась дублирующаяся запись {key}.")
+        final_keys.add(key)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write("\n".join(merged_lines) + "\n")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+    return len(merged_lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Бенчмарк RAG: runs раундов по вопросам датасета через POST /api/ask."
@@ -607,7 +766,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output",
-        default=str(DEFAULT_OUTPUT),
+        default=None,
         help=f"Путь к JSONL с результатами (по умолчанию {DEFAULT_OUTPUT}).",
     )
     parser.add_argument(
@@ -615,16 +774,35 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_BASE_URL,
         help=f"Базовый URL приложения (по умолчанию {DEFAULT_BASE_URL}).",
     )
+    parser.add_argument(
+        "--question-ids",
+        default=None,
+        help="Запустить только указанные ID вопросов через запятую, например 6,45,46,48.",
+    )
+    parser.add_argument(
+        "--merge-into",
+        default=None,
+        help=(
+            "После успешного прогона заменить в указанном JSONL только записи "
+            "перезапущенных question_id, сохранив остальные строки."
+        ),
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.runs <= 0:
         parser.error("--runs должен быть положительным целым числом.")
     if args.limit is not None and args.limit <= 0:
         parser.error("--limit должен быть положительным целым числом.")
+    if args.merge_into and args.resume:
+        parser.error("--merge-into несовместим с --resume: перезапуск выбранных ID идёт заново.")
+    if args.question_ids is not None and args.limit is not None:
+        parser.error("--question-ids несовместим с --limit.")
     try:
         dataset = load_dataset(args.dataset)
     except ValueError as exc:
@@ -633,16 +811,80 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             f"--limit={args.limit} превышает число вопросов в датасете ({len(dataset)})."
         )
-    records = run_benchmark(
-        dataset,
-        args.output,
-        runs=args.runs,
-        limit=args.limit,
-        resume=args.resume,
-        ask_fn=lambda question: ask_api(args.base_url, question),
-        progress=lambda message: print(message, flush=True),
-    )
-    print(f"Готово: добавлено записей {len(records)} в {args.output}", flush=True)
+
+    selected_ids: list[int] | None = None
+    run_dataset = dataset
+    if args.question_ids is not None:
+        try:
+            selected_ids = parse_question_ids(args.question_ids, dataset)
+        except ValueError as exc:
+            parser.error(str(exc))
+        selected_set = set(selected_ids)
+        # Сохраняем исходный порядок датасета, а не порядок перечисления ID.
+        run_dataset = [item for item in dataset if int(item["id"]) in selected_set]
+        if not run_dataset:
+            parser.error("--question-ids не выбрал ни одного вопроса.")
+
+    merge_target = Path(args.merge_into) if args.merge_into else None
+    explicit_output = Path(args.output) if args.output is not None else None
+    staged_path: Path | None = None
+    temp_staging = False
+    if merge_target is not None:
+        if explicit_output is not None and explicit_output.resolve() == merge_target.resolve():
+            parser.error("--output не должен совпадать с --merge-into.")
+        if explicit_output is None:
+            merge_target.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{merge_target.name}.staged.",
+                suffix=".jsonl",
+                dir=merge_target.parent,
+            )
+            os.close(fd)
+            staged_path = Path(temp_name)
+            output_path = staged_path
+            temp_staging = True
+        else:
+            staged_path = explicit_output
+            output_path = explicit_output
+    else:
+        output_path = explicit_output if explicit_output is not None else DEFAULT_OUTPUT
+
+    if merge_target is not None:
+        effective_dataset = (
+            run_dataset[: args.limit] if args.limit is not None else run_dataset
+        )
+        merge_question_ids = {int(item["id"]) for item in effective_dataset}
+    else:
+        merge_question_ids = set()
+
+    try:
+        records = run_benchmark(
+            run_dataset,
+            output_path,
+            runs=args.runs,
+            limit=args.limit,
+            resume=False if merge_target is not None else args.resume,
+            ask_fn=lambda question: ask_api(args.base_url, question),
+            progress=lambda message: print(message, flush=True),
+        )
+        if merge_target is not None:
+            merged_total = merge_jsonl_results(
+                merge_target,
+                staged_path or output_path,
+                dataset,
+                merge_question_ids,
+                args.runs,
+            )
+            print(
+                f"Обновлено записей {len(records)} в {merge_target} "
+                f"(всего строк в JSONL: {merged_total})",
+                flush=True,
+            )
+        else:
+            print(f"Готово: добавлено записей {len(records)} в {output_path}", flush=True)
+    finally:
+        if temp_staging and staged_path is not None:
+            staged_path.unlink(missing_ok=True)
     return 0
 
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from app.chunking import DocumentExtractionError
 from app.config import Settings
 from app.documents import DocumentService, DocumentValidationError
 from app.storage import Storage

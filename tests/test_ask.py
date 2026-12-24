@@ -5,8 +5,10 @@ import pytest
 from app.ask import (
     NO_DOCUMENTS_MESSAGE,
     NO_INFO_MESSAGE,
+    SYSTEM_PROMPT,
     AskService,
     AskServiceError,
+    _is_no_info_answer,
     build_messages,
 )
 from app.storage import StoredChunk
@@ -54,6 +56,28 @@ CONTEXTUAL_TEXT = (
     "2. Те же действия, совершенные повторно, либо организованной группой, либо в особо крупном размере, – "
     "наказываются лишением свободы на срок от пяти до пятнадцати лет со штрафом."
 )
+
+
+def test_system_prompt_has_no_hardcoded_articles_and_uses_fragment_headers():
+    prompt = SYSTEM_PROMPT.casefold()
+    for article in ("30", "33", "321"):
+        assert f"статью {article}" not in prompt
+        assert f"статья {article}" not in prompt
+        assert f"статьей {article}" not in prompt
+    assert "перевод" not in prompt
+    assert "другую местность" not in prompt
+    assert "из заголовка того фрагмента" in prompt
+    assert "номер статьи и название кодекса" in prompt
+
+
+def test_consent_question_focus_still_adds_general_behavioral_rule():
+    chunk = make_chunk(CONTEXTUAL_TEXT)
+    messages = build_messages(
+        "Можно ли временно перевести работника в другую местность без его согласия?",
+        [chunk],
+    )
+
+    assert "Фокус вопроса: БЕЗ согласия" in messages[1]["content"]
 
 
 def test_build_messages_passes_contextual_fragments_and_question():
@@ -125,6 +149,57 @@ def test_no_sources_and_no_chunks_raises_no_documents_error():
 
     assert exc_info.value.message == NO_DOCUMENTS_MESSAGE
     assert exc_info.value.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (
+            "Нет, в Налоговом кодексе Республики Беларусь нет налога на владение драконами, "
+            "так как к местным налогам и сборам относятся только налог за владение собаками."
+        ),
+        (
+            "Нет, ответственность за управление дроном без шлема не предусмотрена "
+            "Уголовным кодексом Республики Беларусь."
+        ),
+        (
+            "Статья 777 Кодекса об административных правонарушениях не упоминается "
+            "в предоставленном фрагменте, поэтому в нем нет информации о наказании."
+        ),
+        "В предоставленном фрагменте нет информации по этому вопросу.",
+        "Такая статья отсутствует в документе.",
+    ],
+)
+def test_absence_of_norm_answers_are_recognized_as_no_info(answer):
+    assert _is_no_info_answer(answer) is True
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Нет, перевод в другую местность допускается только с согласия работника.",
+        "Нет, при перемещении согласие работника не требуется.",
+        "Нет, временный перевод допускается только с письменного согласия работника.",
+        "Нет, статья 30 Трудового кодекса: перевод допускается только с согласия работника.",
+        "Нет, действие в состоянии крайней необходимости не является преступлением.",
+        "Да, работник вправе расторгнуть договор по соглашению сторон.",
+    ],
+)
+def test_substantive_negative_legal_answers_are_not_no_info(answer):
+    assert _is_no_info_answer(answer) is False
+
+
+def test_expanded_no_info_answers_drop_sources_in_ask_service():
+    chunk = make_chunk(CONTEXTUAL_TEXT)
+    answer = (
+        "Нет, в Налоговом кодексе Республики Беларусь нет налога на владение драконами."
+    )
+    service = AskService(FakeRetriever([chunk]), RecordingLLM(answer))
+
+    result = service.ask("Есть ли налог на драконов?")
+
+    assert result.answer == NO_INFO_MESSAGE
+    assert result.sources == []
 
 
 def test_empty_question_is_rejected_before_retrieval():

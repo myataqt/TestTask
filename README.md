@@ -26,7 +26,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-`requirements.txt` содержит все зависимости, включая `pytest`, поэтому этого достаточно и для запуска приложения, и для запуска автотестов.
+`requirements.txt` содержит зависимости приложения и тестов, поэтому установка выполняется одной командой.
 
 ### Модели и llama-server
 
@@ -67,8 +67,8 @@ $env:RAG_LLAMA_DEVICE = "cpu"
 
 ### Параметры поиска
 
-- `RAG_CANDIDATE_K` — сколько кандидатов отбирает embedding-поиск для reranker'а (по умолчанию `32`; раньше было `8`);
-- `RAG_SOURCE_N` — сколько лучших фрагментов reranker оставляет в источниках ответа (по умолчанию `6`; раньше было `4`; не может превышать `RAG_CANDIDATE_K`);
+- `RAG_CANDIDATE_K` — число кандидатов после embedding-поиска перед reranker (по умолчанию `32`);
+- `RAG_SOURCE_N` — сколько лучших фрагментов reranker оставляет в источниках (по умолчанию `6`, не больше `RAG_CANDIDATE_K`);
 - `RAG_RERANKER_MIN_SCORE` — минимальная оценка reranker (по умолчанию `0.05`).
 
 Пример: `$env:RAG_CANDIDATE_K = "24"; $env:RAG_SOURCE_N = "5"` перед запуском сервера.
@@ -89,11 +89,23 @@ $env:RAG_LLAMA_DEVICE = "cpu"
 # Бенчмарк 50×5 через запущенный локальный API
 .\.venv\Scripts\python.exe scripts\benchmark_50x5.py
 
+# Быстрый таргетный прогон только затронутых ID с обновлением нужных строк JSONL
+.\.venv\Scripts\python.exe scripts\benchmark_50x5.py --question-ids 6,45,46,48 --merge-into docs\benchmark_raw_results.jsonl
+
 # Отчёт docs/BENCHMARK_REPORT.md из сырых результатов
 .\.venv\Scripts\python.exe scripts\summarize_benchmark.py
+
+# Пересборка docs/work_summary.docx с чистыми метаданными
+.\.venv\Scripts\python.exe scripts\build_work_summary.py
 ```
 
-Скрипт бенчмарка поддерживает `--runs`, `--limit`, `--resume`, `--dataset`, `--output` и `--base-url`; по умолчанию он берёт вопросы из `tests/eval_dataset_50.json` и дописывает сырые результаты в `docs/benchmark_raw_results.jsonl`. Для запуска бенчмарка приложение должно работать на `http://127.0.0.1:8000` с загруженными шестью демо-кодексами. `scripts/summarize_benchmark.py` пересчитывает все метрики из JSONL (включая отдельную таблицу по 5 контрольным вопросам) и перезаписывает `docs/BENCHMARK_REPORT.md`.
+Скрипт бенчмарка поддерживает `--runs`, `--limit`, `--resume`, `--dataset`, `--output`, `--base-url`, `--question-ids` и `--merge-into`. По умолчанию вопросы берутся из `tests/eval_dataset_50.json`, результаты дописываются в `docs/benchmark_raw_results.jsonl`. Полный прогон 50×5 занимает около двух часов. При изменении промпта, поиска или нормализации ответов требуется полный перепрогон.
+
+`scripts/summarize_benchmark.py` пересчитывает все метрики из JSONL и формирует `docs/BENCHMARK_REPORT.md`: отдельно для общих 45 вопросов (225 записей) и 5 контрольных вопросов (25 записей), а также сравнение со старой ревизией `2a99878` только на общих 45 вопросах (225 записей) с использованием `docs/benchmark_baseline_2a99878.jsonl`.
+
+В текущем датасете 5 вопросов являются контрольными (ID 6, 12, 25, 31, 32), поэтому общие проценты по 50 вопросам между разными ревизиями несопоставимы. Сравнение со старой ревизией проводится только по общим 45 вопросам: на 42 обычных вопросах Retrieval и Top-1 совпадают (195/210 и 185/210), по трём провокациям (ID 45, 46, 48) answer_pass вырос с 13/15 до 15/15.
+
+Модульные тесты используют моки и не оценивают качество моделей `e5`, reranker и LLM; качество реальных моделей измеряется бенчмарком через запущенный API.
 
 ### 4. Проверка, что всё работает
 

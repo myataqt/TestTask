@@ -109,6 +109,25 @@ def test_result_is_limited_by_source_n_and_sorted_by_reranker_score():
     assert [chunk.id for chunk in result] == [10, 9, 8]
 
 
+def test_fragment_at_exact_min_score_is_returned():
+    chunks = make_chunks(10)
+    target = chunks[0]
+    storage = FakeStorage(chunks)
+    reranker = RecordingReranker({target.text: 0.25}, default=0.24)
+    retriever = Retriever(
+        storage,
+        FixedEmbedder(),
+        reranker,
+        candidate_k=10,
+        source_n=3,
+        min_score=0.25,
+    )
+
+    result = retriever.retrieve("вопрос")
+
+    assert [chunk.id for chunk in result] == [target.id]
+
+
 def test_invalid_retriever_settings_are_rejected():
     storage = FakeStorage([])
     with pytest.raises(ValueError):

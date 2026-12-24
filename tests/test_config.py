@@ -6,7 +6,11 @@ from app.config import Settings
 
 
 def clear_retrieval_env(monkeypatch):
-    for name in ("RAG_CANDIDATE_K", "RAG_SOURCE_N"):
+    for name in (
+        "RAG_CANDIDATE_K",
+        "RAG_SOURCE_N",
+        "RAG_RERANKER_MIN_SCORE",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -23,11 +27,24 @@ def test_retrieval_settings_are_loaded_from_environment(monkeypatch):
     clear_retrieval_env(monkeypatch)
     monkeypatch.setenv("RAG_CANDIDATE_K", "50")
     monkeypatch.setenv("RAG_SOURCE_N", "7")
+    monkeypatch.setenv("RAG_RERANKER_MIN_SCORE", "0.12")
 
     settings = Settings.from_env()
 
     assert settings.candidate_k == 50
     assert settings.source_n == 7
+    assert settings.reranker_min_score == 0.12
+
+
+@pytest.mark.parametrize("value", ["abc", "-0.1", "1.5", "nan"])
+def test_invalid_reranker_threshold_is_rejected(monkeypatch, value):
+    clear_retrieval_env(monkeypatch)
+    monkeypatch.setenv("RAG_RERANKER_MIN_SCORE", value)
+
+    with pytest.raises(ValueError) as exc_info:
+        Settings.from_env()
+
+    assert "RAG_RERANKER_MIN_SCORE" in str(exc_info.value)
 
 
 @pytest.mark.parametrize(

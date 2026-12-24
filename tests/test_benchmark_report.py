@@ -129,11 +129,18 @@ def test_validate_coverage_rejects_missing_duplicate_and_changed_question():
 def test_committed_report_matches_generated_from_raw_results():
     report_path = ROOT / "docs" / "BENCHMARK_REPORT.md"
     assert report_path.is_file(), "Нет единого отчёта docs/BENCHMARK_REPORT.md"
+    baseline_path = summary.DEFAULT_BASELINE
+    baseline = summary.load_records(baseline_path) if baseline_path.is_file() else None
     expected = summary.build_report(
         summary.load_dataset(),
         summary.load_records(),
+        baseline,
     )
-    assert report_path.read_text(encoding="utf-8") == expected
+    report = report_path.read_text(encoding="utf-8")
+    assert report == expected
+    assert "Общие 45 вопросов (225 записей)" in report
+    assert "5 новых контрольных вопросов (25 записей)" in report
+    assert "несопоставимы" in report
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "docs/BENCHMARK_REPORT.md" in readme
     assert (ROOT / "docs" / "work_summary.docx").is_file()

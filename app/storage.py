@@ -223,8 +223,10 @@ class Storage:
                 SELECT c.id, c.document_id, d.filename, c.ordinal, c.text, c.embedding
                 FROM chunks AS c
                 JOIN documents AS d ON d.id = c.document_id
+                WHERE d.index_version >= ?
                 ORDER BY c.document_id ASC, c.ordinal ASC
-                """
+                """,
+                (CURRENT_INDEX_VERSION,),
             ).fetchall()
         return [self._row_to_chunk(row) for row in rows]
 

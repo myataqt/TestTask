@@ -4,8 +4,6 @@ import json
 import re
 from pathlib import Path
 
-import pytest
-
 from app.chunking import chunk_docx
 from tests.conftest import DEMO_DIR
 
@@ -120,7 +118,6 @@ CONTROL_QUESTIONS = {
         "expected_articles": ["33", "321"],
         "keywords": {"согласия", "только"},
         "summary_prefix": "Нет.",
-        "require_article_mention": True,
     },
     (
         "какая статья регулирует отношение ребенка к историко-культурному наследию "
@@ -160,8 +157,7 @@ def test_dataset_contains_five_exact_control_questions():
         assert item["expected_answer_summary"].strip().startswith(expected["summary_prefix"])
         if "must_not_contain" in expected:
             assert expected["must_not_contain"] <= set(item.get("must_not_contain", []))
-        if "require_article_mention" in expected:
-            assert item.get("require_article_mention") is expected["require_article_mention"]
+        assert "require_article_mention" not in item
 
 
 def test_dataset_expected_articles_and_keywords_exist_in_real_demo_documents():

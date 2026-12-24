@@ -102,7 +102,7 @@ class DocumentService:
     def _upload_document_impl(
         self, filename: str | None, data: bytes
     ) -> StoredDocument:
-        # 1. Проверки: имя, расширение, размер и непустое содержимое.
+        # Проверки: имя, расширение, размер и непустое содержимое.
         name = sanitize_filename(filename)
         if not name.lower().endswith(".docx"):
             raise DocumentValidationError("Поддерживаются только файлы .docx")
@@ -113,7 +113,7 @@ class DocumentService:
         if not data:
             raise DocumentValidationError("Файл пустой.")
 
-        # 2. Извлекаем структуру документа и режем его на контекстные фрагменты.
+        # Извлекаем структуру документа и режем его на контекстные фрагменты.
         try:
             chunks = chunk_docx(
                 data,
@@ -125,7 +125,7 @@ class DocumentService:
         if not chunks:
             raise DocumentValidationError("Не удалось извлечь текст из документа .docx.")
 
-        # 3. Считаем векторы всех фрагментов (модель e5 работает на CPU).
+        # Считаем векторы всех фрагментов (модель e5 работает на CPU).
         try:
             embeddings = self.embedder.embed_documents(chunks)
         except Exception as exc:
@@ -134,8 +134,8 @@ class DocumentService:
             ) from exc
         self._validate_embeddings(embeddings, len(chunks))
 
-        # 4. Готовим данные для сохранения. Оригинал кладём во временный файл:
-        # так он не попадёт в uploads под финальным именем, пока база не сохранилась.
+        # Оригинал кладём во временный файл: так он не попадёт в uploads под
+        # финальным именем, пока база не сохранилась.
         old_document = self.storage.get_document_by_filename(name)
         sha256 = hashlib.sha256(data).hexdigest()
         uploaded_at = datetime.now(UTC).isoformat(timespec="seconds")
@@ -164,7 +164,7 @@ class DocumentService:
                 ) from exc
 
             try:
-                # 5. База и оригинал сохраняются согласованно: либо оба, либо ничего.
+                # База и оригинал сохраняются согласованно: либо оба, либо ничего.
                 document = self.storage.save_document(
                     filename=name,
                     size_bytes=len(data),
@@ -192,7 +192,7 @@ class DocumentService:
                     "Не удалось сохранить документ. Попробуйте ещё раз."
                 ) from exc
 
-            # 6. Если документ с тем же именем заменён, удаляем его старый оригинал.
+            # Если документ с тем же именем заменён, удаляем его старый оригинал.
             if old_document is not None:
                 old_path = uploads_dir / f"{old_document.id}.docx"
                 if old_path != final_path and old_path.exists():

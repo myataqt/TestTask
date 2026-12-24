@@ -21,7 +21,6 @@ from app.retrieval import Retriever
 from app.storage import StoredChunk
 from tests.conftest import (
     GK,
-    KOBS,
     UK,
     demo_bytes,
     make_docx,

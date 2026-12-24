@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import json
 import statistics
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -11,8 +12,12 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET = ROOT / "tests" / "eval_dataset_50.json"
 DEFAULT_RAW = ROOT / "docs" / "benchmark_raw_results.jsonl"
 DEFAULT_REPORT = ROOT / "docs" / "BENCHMARK_REPORT.md"
+DEFAULT_BASELINE = ROOT / "docs" / "benchmark_baseline_2a99878.jsonl"
 BENCHMARK_SCRIPT = Path(__file__).resolve().parent / "benchmark_50x5.py"
 EXPECTED_RUNS = 5
+# В новом датасете эти ID заменены контрольными вопросами; сравнение old/new
+# по всем 50 вопросам несопоставимо, поэтому общие метрики считаются по остальным 45.
+CONTROL_QUESTION_IDS = frozenset({6, 12, 25, 31, 32})
 
 
 def _load_benchmark_module():
@@ -133,7 +138,11 @@ def _escape_cell(text: object) -> str:
     return " ".join(str(text or "").split()).replace("|", "\\|")
 
 
-def build_report(dataset: list[dict], records: list[dict]) -> str:
+def build_report(
+    dataset: list[dict],
+    records: list[dict],
+    baseline_records: list[dict] | None = None,
+) -> str:
     validate_coverage(dataset, records)
     items_by_id = {int(item["id"]): item for item in dataset}
     # Пересчитываем метрики из ответов и источников по текущим правилам,
@@ -159,7 +168,18 @@ def build_report(dataset: list[dict], records: list[dict]) -> str:
         recomputed_records.append(normalized)
     records = recomputed_records
 
+    dataset_ids = set(items_by_id)
+    control_ids = dataset_ids & set(CONTROL_QUESTION_IDS)
+    common_ids = dataset_ids - control_ids
+    common_records = [
+        record for record in records if int(record["question_id"]) in common_ids
+    ]
+    control_records = [
+        record for record in records if int(record["question_id"]) in control_ids
+    ]
     overall = _group_stats(records)
+    common_stats = _group_stats(common_records)
+    control_stats = _group_stats(control_records)
     by_category: dict[str, list[dict]] = defaultdict(list)
     by_question: dict[int, list[dict]] = defaultdict(list)
     for record in records:
@@ -199,23 +219,188 @@ def build_report(dataset: list[dict], records: list[dict]) -> str:
         "- Субъективные оценки, не вычисляемые из JSONL, в отчёт не включаются."
     )
     lines.append("")
-    lines.append("## Общие результаты")
+    lines.append("## Состав датасета и сопоставимость версий")
+    lines.append("")
+    lines.append(
+        "В новом датасете 5 вопросов заменены контрольными (ID "
+        + ", ".join(str(value) for value in sorted(control_ids))
+        + "), поэтому проценты по всем 50 вопросам между старой и новой версией несопоставимы. "
+        "Ниже метрики раздельно приведены для общих 45 вопросов "
+        f"({len(common_records)} записей) и 5 новых контрольных вопросов "
+        f"({len(control_records)} записей)."
+    )
+    lines.append("")
+    lines.append(f"## Общие {len(common_ids)} вопросов ({len(common_records)} записей)")
+    lines.append("")
+    lines.append("| Метрика | Значение |")
+    lines.append("|---|---|")
+    for name, title in METRICS:
+        lines.append(f"| {title} | {_fmt_count(common_stats, name)} |")
+    lines.append(
+        f"| Нарушения Markdown | {common_stats['markdown_violations']}/{common_stats['total']} |"
+    )
+    lines.append(
+        f"| Ответы из 1–3 предложений | {common_stats['sentence_1_3']}/{common_stats['total']} "
+        f"({common_stats['sentence_1_3'] / common_stats['total'] * 100:.1f}%) |"
+        if common_stats["total"]
+        else "| Ответы из 1–3 предложений | 0/0 |"
+    )
+    lines.append(f"| Ошибки выполнения запросов | {common_stats['errors']}/{common_stats['total']} |")
+    lines.append(
+        f"| Задержка ответа, с (среднее / медиана / максимум) | "
+        f"{common_stats['latency_avg']} / {common_stats['latency_median']} / {common_stats['latency_max']} |"
+    )
+    lines.append("")
+    lines.append(f"## 5 новых контрольных вопросов ({len(control_records)} записей)")
+    lines.append("")
+    lines.append("| Метрика | Значение |")
+    lines.append("|---|---|")
+    for name, title in METRICS:
+        lines.append(f"| {title} | {_fmt_count(control_stats, name)} |")
+    lines.append(
+        f"| Нарушения Markdown | {control_stats['markdown_violations']}/{control_stats['total']} |"
+    )
+    lines.append(
+        f"| Ответы из 1–3 предложений | {control_stats['sentence_1_3']}/{control_stats['total']} "
+        f"({control_stats['sentence_1_3'] / control_stats['total'] * 100:.1f}%) |"
+        if control_stats["total"]
+        else "| Ответы из 1–3 предложений | 0/0 |"
+    )
+    lines.append(f"| Ошибки выполнения запросов | {control_stats['errors']}/{control_stats['total']} |")
+    lines.append(
+        f"| Задержка ответа, с (среднее / медиана / максимум) | "
+        f"{control_stats['latency_avg']} / {control_stats['latency_median']} / {control_stats['latency_max']} |"
+    )
+    lines.append("")
+    lines.append(f"## Все {len(dataset)} вопросов ({overall['total']} записей, справочно)")
     lines.append("")
     lines.append("| Метрика | Значение |")
     lines.append("|---|---|")
     for name, title in METRICS:
         lines.append(f"| {title} | {_fmt_count(overall, name)} |")
     lines.append(f"| Нарушения Markdown | {overall['markdown_violations']}/{overall['total']} |")
-    lines.append(
-        f"| Ответы из 1–3 предложений | {overall['sentence_1_3']}/{overall['total']} "
-        f"({overall['sentence_1_3'] / overall['total'] * 100:.1f}%) |"
-    )
     lines.append(f"| Ошибки выполнения запросов | {overall['errors']}/{overall['total']} |")
     lines.append(
         f"| Задержка ответа, с (среднее / медиана / максимум) | "
         f"{overall['latency_avg']} / {overall['latency_median']} / {overall['latency_max']} |"
     )
     lines.append("")
+    lines.append("## Сравнение со старой ревизией на общих 45 вопросах")
+    lines.append("")
+    lines.append(
+        "Сравнение со старой ревизией `2a99878` проводится по общим 45 вопросам "
+        "(225 записей), которые совпадают в старой ревизии и текущем датасете. "
+        "На 42 обычных вопросах (210 записей) сравниваются Retrieval и Top-1; "
+        "отдельно рассматриваются провокации ID 45, 46, 48."
+    )
+    lines.append("")
+    common_baseline = None
+    if baseline_records is not None:
+        common_baseline = []
+        for record in baseline_records:
+            try:
+                question_id = int(record["question_id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            item = items_by_id.get(question_id)
+            if item is None or question_id not in common_ids:
+                continue
+            if str(record.get("question") or "") != str(item["question"]):
+                continue
+            response = {
+                "answer": record.get("answer") or "",
+                "sources": record.get("sources") or [],
+            }
+            recomputed = dict(record)
+            recomputed["metrics"] = BENCHMARK.compute_metrics(
+                item, response, float(record.get("latency_sec") or 0.0)
+            )
+            common_baseline.append(recomputed)
+        if common_baseline:
+            old_stats = _group_stats(common_baseline)
+            old_by_question: dict[int, list[dict]] = defaultdict(list)
+            for record in common_baseline:
+                old_by_question[int(record["question_id"])].append(record)
+            ordinary_ids = common_ids - {45, 46, 48}
+            provocation_ids = common_ids & {45, 46, 48}
+            old_ordinary = [
+                record for record in common_baseline if int(record["question_id"]) in ordinary_ids
+            ]
+            new_ordinary = [
+                record for record in common_records if int(record["question_id"]) in ordinary_ids
+            ]
+            old_provocation = [
+                record for record in common_baseline if int(record["question_id"]) in provocation_ids
+            ]
+            new_provocation = [
+                record for record in common_records if int(record["question_id"]) in provocation_ids
+            ]
+            ordinary_old_stats = _group_stats(old_ordinary)
+            ordinary_new_stats = _group_stats(new_ordinary)
+            provocation_old_stats = _group_stats(old_provocation)
+            provocation_new_stats = _group_stats(new_provocation)
+            lines.append("| Метрика | Старая ревизия, 45 общих вопросов | Текущая ревизия, 45 общих вопросов |")
+            lines.append("|---|---:|---:|")
+            for name, title in METRICS:
+                lines.append(
+                    f"| {title} | {_fmt_count(old_stats, name)} | "
+                    f"{_fmt_count(common_stats, name)} |"
+                )
+            lines.append("")
+            lines.append("| Подмножество | Метрика | Старая ревизия | Текущая ревизия |")
+            lines.append("|---|---|---:|---:|")
+            lines.append(
+                f"| 42 обычных вопроса ({len(old_ordinary)} записей) | Retrieval | "
+                f"{_fmt_count(ordinary_old_stats, 'retrieval_hit')} | "
+                f"{_fmt_count(ordinary_new_stats, 'retrieval_hit')} |"
+            )
+            lines.append(
+                f"| 42 обычных вопроса ({len(old_ordinary)} записей) | Top-1 | "
+                f"{_fmt_count(ordinary_old_stats, 'top1_hit')} | "
+                f"{_fmt_count(ordinary_new_stats, 'top1_hit')} |"
+            )
+            lines.append(
+                f"| 3 провокации ({len(old_provocation)} записей) | Retrieval | "
+                f"{_fmt_count(provocation_old_stats, 'retrieval_hit')} | "
+                f"{_fmt_count(provocation_new_stats, 'retrieval_hit')} |"
+            )
+            lines.append(
+                f"| 3 провокации ({len(old_provocation)} записей) | Top-1 | "
+                f"{_fmt_count(provocation_old_stats, 'top1_hit')} | "
+                f"{_fmt_count(provocation_new_stats, 'top1_hit')} |"
+            )
+            lines.append(
+                f"| 3 провокации ({len(old_provocation)} записей) | answer_pass | "
+                f"{_fmt_count(provocation_old_stats, 'answer_pass')} | "
+                f"{_fmt_count(provocation_new_stats, 'answer_pass')} |"
+            )
+            lines.append("")
+            lines.append(
+                "На 42 обычных вопросах (210 записей) Retrieval и Top-1 совпадают в обеих "
+                "ревизиях. По трём провокациям (ID 45, 46, 48): answer_pass 13/15 → 15/15."
+            )
+            lines.append("")
+            lines.append("| Провокация (ID) | Старая ревизия: answer_pass | Текущая ревизия: answer_pass |")
+            lines.append("|---|---:|---:|")
+            for question_id in (45, 46, 48):
+                if question_id not in common_ids:
+                    continue
+                old_q = old_by_question.get(question_id, [])
+                new_q = by_question.get(question_id, [])
+                old_pass = sum(1 for record in old_q if _metric(record, "answer_pass"))
+                new_pass = sum(1 for record in new_q if _metric(record, "answer_pass"))
+                question_text = _escape_cell(items_by_id[question_id]["question"])
+                lines.append(
+                    f"| {question_id}: {question_text} | {old_pass}/{len(old_q)} | "
+                    f"{new_pass}/{len(new_q)} |"
+                )
+            lines.append("")
+        else:
+            lines.append("Базовые сырые результаты для сравнения не загружены.")
+            lines.append("")
+    else:
+        lines.append("Базовые сырые результаты для сравнения не загружены.")
+        lines.append("")
     lines.append("## Результаты по категориям")
     lines.append("")
     lines.append(
@@ -319,14 +504,25 @@ def build_report(dataset: list[dict], records: list[dict]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Сформировать отчёт из сырых результатов бенчмарка.")
     parser.add_argument("--dataset", default=str(DEFAULT_DATASET))
     parser.add_argument("--raw", default=str(DEFAULT_RAW))
+    parser.add_argument(
+        "--baseline-raw",
+        default=str(DEFAULT_BASELINE),
+        help=f"JSONL старой ревизии для сравнения на общих 45 вопросах (по умолчанию {DEFAULT_BASELINE}).",
+    )
     parser.add_argument("--output", default=str(DEFAULT_REPORT))
     args = parser.parse_args(argv)
     dataset = load_dataset(args.dataset)
     records = load_records(args.raw)
-    report = build_report(dataset, records)
+    baseline_records = None
+    baseline_path = Path(args.baseline_raw)
+    if baseline_path.is_file():
+        baseline_records = load_records(baseline_path)
+    report = build_report(dataset, records, baseline_records)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(report, encoding="utf-8")

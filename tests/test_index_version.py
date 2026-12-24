@@ -61,6 +61,33 @@ def test_storage_migrates_legacy_database_and_marks_old_documents(tmp_path):
     assert CURRENT_INDEX_VERSION >= 2
 
 
+def test_get_all_chunks_skips_legacy_documents(tmp_path):
+    storage = Storage(tmp_path / "rag.db")
+    storage.save_document(
+        filename="old.docx",
+        size_bytes=1,
+        uploaded_at="2026-01-01T00:00:00+00:00",
+        sha256="old",
+        chunks=["Старый фрагмент без контекста"],
+        embeddings=[[1.0, 0.0]],
+        index_version=0,
+    )
+    storage.save_document(
+        filename="new.docx",
+        size_bytes=1,
+        uploaded_at="2026-01-02T00:00:00+00:00",
+        sha256="new",
+        chunks=["Документ: «Новый кодекс». Статья 1. Норма\nТекст"],
+        embeddings=[[1.0, 0.0]],
+    )
+
+    chunks = storage.get_all_chunks()
+
+    assert [chunk.text for chunk in chunks] == [
+        "Документ: «Новый кодекс». Статья 1. Норма\nТекст"
+    ]
+
+
 class _FakeEmbedder:
     def __init__(self, model_name):
         pass

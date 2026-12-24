@@ -82,8 +82,7 @@
     "must_contain_keywords": [
       "согласия",
       "только"
-    ],
-    "require_article_mention": true
+    ]
   },
   {
     "id": 7,

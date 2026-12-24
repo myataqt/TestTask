@@ -6,11 +6,8 @@ import pytest
 
 from app.chunking import DocumentExtractionError, _split_sentences, chunk_docx
 from tests.conftest import (
-    ADMIN,
     DEMO_FILENAMES,
-    GK,
     KOBS,
-    TAX,
     TK,
     UK,
     article_body_from_docx,

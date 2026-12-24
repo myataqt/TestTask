@@ -10,8 +10,10 @@ from app.retrieval import Retriever
 from app.storage import StoredChunk
 from tests.conftest import DEMO_FILENAMES, KOBS, TK, UK, demo_bytes, split_chunk
 
-# Лексический детерминированный embedder/reranker для проверки механики поиска
-# без тяжёлых моделей: TF-IDF по характерным основам + доля совпавших основ вопроса.
+# Лексический детерминированный embedder/reranker — заглушка для проверки механики
+# чанкинга, контекстных заголовков и plumbing поиска без тяжёлых моделей.
+# Это НЕ измерение качества реальных e5/reranker: качество подтверждается только
+# бенчмарком на реальных моделях. TF-IDF по характерным основам + доля совпавших основ вопроса.
 VOCAB = (
     "патронат",
     "воспитан",

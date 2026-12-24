@@ -205,7 +205,7 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
             filename=document.filename,
         )
 
-    # --- JSON API для интерфейса и программного доступа ---
+    # HTTP API для интерфейса и программного доступа.
 
     @application.get("/api/documents")
     def list_documents(request: Request) -> list[dict]:
