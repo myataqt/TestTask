@@ -51,6 +51,42 @@ VALID_EXPECTED_DOCS = set(DOC_ALIASES) | {"NONE"}
 VERDICT_PREFIXES = ("да.", "нет.", "отказ.", "по норме.")
 
 _ARTICLE_HEADER_RE = re.compile(r"Статья\s+(\d+(?:\.\d+)*)\.")
+_NEGATIVE_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:нет|нельзя|невозможно|запрещено|запрещена|запрещены|запрещается|недопустимо)\b"
+    r"|не\s+(?:допускается|допускаются|разрешается|разрешаются|разрешено|разрешены|"
+    r"может|могут|является|являются|требуется|требуются|подлежит|подлежат|"
+    r"освобождается|освобождаются|наступает|наступают|признается|признаётся|"
+    r"признаются|вправе|имеет|имеют|предусмотрено|предусмотрена|предусмотрены|"
+    r"устанавливается|устанавливаются|считается|считаются|прекращается|"
+    r"прекращаются|влечет|влечёт|влекут|грозит|распространяется|распространяются)\b"
+    r")",
+    re.IGNORECASE,
+)
+_NEGATIVE_BODY_RE = re.compile(
+    r"\b(?:нет|нельзя|невозможно|запрещено|запрещена|запрещены|запрещается|недопустимо)\b"
+    r"|\bне\s+(?:допускается|допускаются|разрешается|разрешаются|разрешено|разрешены|"
+    r"может|могут|является|являются|требуется|требуются|подлежит|подлежат|"
+    r"освобождается|освобождаются|наступает|наступают|признается|признаётся|"
+    r"признаются|вправе|имеет|имеют|предусмотрено|предусмотрена|предусмотрены|"
+    r"устанавливается|устанавливаются|считается|считаются|прекращается|"
+    r"прекращаются|влечет|влечёт|влекут|грозит|распространяется|распространяются)\b",
+    re.IGNORECASE,
+)
+_POSITIVE_PREFIX_RE = re.compile(
+    r"^(?:да|можно|допускается|допускаются|разрешается|разрешаются|разрешено|"
+    r"разрешены|возможно)\b",
+    re.IGNORECASE,
+)
+_POSITIVE_BODY_RE = re.compile(
+    r"\b(?:да|можно|допускается|допускаются|разрешается|разрешаются|разрешено|"
+    r"разрешены|возможно|вправе|освобождается|освобождаются|прекращается|"
+    r"прекращаются|наступает|наступают|признается|признаётся|признаются|"
+    r"считается|считаются|требуется|требуются|устанавливается|устанавливаются|"
+    r"имеет\s+право|имеют\s+право|может\s+быть|могут\s+быть|может|могут)\b",
+    re.IGNORECASE,
+)
+_FIRST_SENTENCE_RE = re.compile(r"^.*?(?:[.!?…](?=\s|$)|\n|$)", re.UNICODE)
 
 
 def _normalize_answer(answer: str) -> str:
@@ -64,8 +100,36 @@ def _is_refusal(answer: str) -> bool:
     ).casefold()
 
 
-def _starts_with_word(answer: str, word: str) -> bool:
-    return re.match(rf"^{re.escape(word)}\b", _normalize_answer(answer).casefold()) is not None
+def detect_verdict_prefix(answer: str) -> str:
+    """Распознаёт только явный вывод в начале ответа: yes / no / unknown."""
+    text = _normalize_answer(answer).casefold()
+    if not text:
+        return "unknown"
+    if _NEGATIVE_PREFIX_RE.match(text):
+        return "no"
+    if _POSITIVE_PREFIX_RE.match(text):
+        return "yes"
+    return "unknown"
+
+
+def detect_verdict(answer: str) -> str:
+    """Распознаёт вывод: сначала по началу, затем по первому предложению.
+
+    модель может начать ответ со ссылки «Согласно статье N …», поэтому
+    во втором шаге ищем отрицательную/положительную конструкцию в первом
+    предложении (отрицание проверяется раньше утверждения).
+    """
+    leading = detect_verdict_prefix(answer)
+    if leading != "unknown":
+        return leading
+    text = _normalize_answer(answer).casefold()
+    match = _FIRST_SENTENCE_RE.match(text)
+    first_sentence = match.group(0) if match else text
+    if _NEGATIVE_BODY_RE.search(first_sentence):
+        return "no"
+    if _POSITIVE_BODY_RE.search(first_sentence):
+        return "yes"
+    return "unknown"
 
 
 def detect_markdown(answer: str) -> bool:
@@ -177,6 +241,9 @@ def compute_metrics(item: dict, response: dict, latency_sec: float) -> dict:
     answer_lower = answer.casefold()
     keywords = item.get("must_contain_keywords") or []
     keywords_ok = all(_keyword_matches(keyword, answer_lower) for keyword in keywords)
+    forbidden = item.get("must_not_contain") or []
+    if any(_keyword_matches(keyword, answer_lower) for keyword in forbidden):
+        keywords_ok = False
 
     article_or_doc_mentioned = any(
         re.search(rf"(?<!\d){re.escape(article)}(?!\d)", answer)
@@ -187,14 +254,15 @@ def compute_metrics(item: dict, response: dict, latency_sec: float) -> dict:
         article_or_doc_mentioned = any(stem in answer_lower for stem in stems)
 
     verdict = expected_verdict(item)
+    detected = detect_verdict(answer)
     if verdict == "refusal":
         verdict_ok = refusal
     elif verdict == "no":
-        verdict_ok = not _starts_with_word(answer, "да")
+        verdict_ok = detected == "no"
     elif verdict == "yes":
-        verdict_ok = not _starts_with_word(answer, "нет")
-    else:  # "norm": запрещено шаблонное «Нет» на вопросы «что нужно / как поступить»
-        verdict_ok = not _starts_with_word(answer, "нет")
+        verdict_ok = detected == "yes"
+    else:  # "norm": запрещено шаблонное «Нет» в начале ответа
+        verdict_ok = detect_verdict_prefix(answer) != "no"
 
     answer_pass = bool(
         answer
@@ -268,6 +336,13 @@ def load_dataset(path: Path | str) -> list[dict]:
                 raise ValueError(
                     f"Вопрос id={item_id}: поле {list_field} должно быть списком непустых строк."
                 )
+        forbidden = item.get("must_not_contain", [])
+        if not isinstance(forbidden, list) or not all(
+            isinstance(element, str) and element.strip() for element in forbidden
+        ):
+            raise ValueError(
+                f"Вопрос id={item_id}: поле must_not_contain должно быть списком непустых строк."
+            )
         summary = item["expected_answer_summary"]
         if not isinstance(summary, str) or not summary.strip().casefold().startswith(
             VERDICT_PREFIXES
@@ -289,7 +364,24 @@ def load_dataset(path: Path | str) -> list[dict]:
     return data
 
 
-def load_completed_pairs(path: Path | str) -> set[tuple[int, int]]:
+def _record_matches_expected_question(
+    record: dict, expected_questions: dict[int, str] | None
+) -> bool:
+    if expected_questions is None:
+        return True
+    try:
+        question_id = int(record["question_id"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    expected = expected_questions.get(question_id)
+    if expected is None:
+        return False
+    return str(record.get("question") or "") == expected
+
+
+def load_completed_pairs(
+    path: Path | str, expected_questions: dict[int, str] | None = None
+) -> set[tuple[int, int]]:
     output_path = Path(path)
     if not output_path.is_file():
         return set()
@@ -304,6 +396,8 @@ def load_completed_pairs(path: Path | str) -> set[tuple[int, int]]:
             continue
         if not isinstance(record, dict):
             continue
+        if not _record_matches_expected_question(record, expected_questions):
+            continue
         try:
             pairs.add((int(record["run"]), int(record["question_id"])))
         except (KeyError, TypeError, ValueError):
@@ -311,8 +405,10 @@ def load_completed_pairs(path: Path | str) -> set[tuple[int, int]]:
     return pairs
 
 
-def _sanitize_jsonl_tail(path: Path) -> None:
-    """Убирает недописанные/битые строки, чтобы append не склеился с ними."""
+def _sanitize_jsonl_tail(
+    path: Path, expected_questions: dict[int, str] | None = None
+) -> None:
+    """Убирает недописанные/битые строки и записи от другого текста вопроса."""
     if not path.is_file():
         return
     valid_lines: list[str] = []
@@ -328,6 +424,9 @@ def _sanitize_jsonl_tail(path: Path) -> None:
             changed = True
             continue
         if not isinstance(record, dict) or "run" not in record or "question_id" not in record:
+            changed = True
+            continue
+        if not _record_matches_expected_question(record, expected_questions):
             changed = True
             continue
         valid_lines.append(line)
@@ -386,9 +485,11 @@ def run_benchmark(
         raise ValueError("Датасет пуст")
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
+    questions = dataset[:limit] if limit is not None else list(dataset)
+    expected_questions = {int(item["id"]): str(item["question"]) for item in questions}
     if resume:
-        _sanitize_jsonl_tail(output)
-        completed = load_completed_pairs(output)
+        _sanitize_jsonl_tail(output, expected_questions)
+        completed = load_completed_pairs(output, expected_questions)
     else:
         output.write_text("", encoding="utf-8")
         completed = set()
@@ -397,7 +498,6 @@ def run_benchmark(
     if progress is None:
         progress = lambda message: print(message, flush=True)
 
-    questions = dataset[:limit] if limit is not None else list(dataset)
     total = runs * len(questions)
     done_count = sum(
         1
@@ -443,6 +543,7 @@ def run_benchmark(
                 "expected_articles": item["expected_articles"],
                 "expected_answer_summary": item["expected_answer_summary"],
                 "must_contain_keywords": item["must_contain_keywords"],
+                "must_not_contain": item.get("must_not_contain", []),
                 "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
                 "latency_sec": metrics["latency_sec"],
                 "status_code": status_code,

@@ -17,7 +17,6 @@ class Settings:
     # Ограничения на загружаемый файл и вопрос
     max_upload_bytes: int = 20 * 1024 * 1024
     chunk_size: int = 800
-    chunk_overlap: int = 100
     # Сколько кандидатов берём после поиска по векторам и сколько оставляем после reranker
     candidate_k: int = 32
     source_n: int = 6

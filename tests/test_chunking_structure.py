@@ -6,8 +6,11 @@ import pytest
 
 from app.chunking import DocumentExtractionError, chunk_docx
 from tests.conftest import (
+    ADMIN,
+    DEMO_FILENAMES,
     GK,
     KOBS,
+    TAX,
     TK,
     UK,
     article_body_from_docx,
@@ -46,11 +49,17 @@ def test_kobs_article_190_has_full_context_and_text():
 
 
 def test_toc_is_excluded_and_every_chunk_has_substantive_body():
-    for filename in (KOBS, UK, TK, GK):
+    for filename in DEMO_FILENAMES:
         chunks = chunk_docx(demo_bytes(filename), filename=filename)
         assert chunks, f"Нет фрагментов для {filename}"
         for chunk in chunks:
             header, body = split_chunk(chunk)
+            # У каждого фрагмента демо-кодексов есть контекст: статья, примечания к главе/разделу
+            # или раздел/глава/подраздел/часть для служебных заключительных положений.
+            assert any(
+                marker in header
+                for marker in ("Статья ", "Примечания к главе", "Примечания к разделу", "Раздел:", "Глава:", "Подраздел:")
+            ), f"Фрагмент без контекста в {filename}: {header!r}"
             assert header.strip().rstrip(".:").upper() not in TOC_MARKERS
             # В теле не должно быть строк-заголовков статей (они ушли в контекстный заголовок,
             # а строки оглавления не должны индексироваться как самостоятельный текст).

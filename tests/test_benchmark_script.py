@@ -296,7 +296,10 @@ def test_resume_with_valid_last_line_without_newline_appends_safely(tmp_path):
     output = tmp_path / "raw.jsonl"
     # Валидная последняя строка без завершающего перевода строки.
     output.write_text(
-        json.dumps({"run": 1, "question_id": 1}, ensure_ascii=False),
+        json.dumps(
+            {"run": 1, "question_id": 1, "question": item1["question"]},
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
     calls = []
@@ -328,7 +331,7 @@ def test_resume_with_valid_last_line_without_newline_appends_safely(tmp_path):
     lines = [line for line in output.read_text(encoding="utf-8").splitlines() if line.strip()]
     parsed = [json.loads(line) for line in lines]
     assert [(entry["run"], entry["question_id"]) for entry in parsed] == [(1, 1), (1, 2)]
-    # Поля диагностики также лежат на верхнем уровне записи (SPEC §5).
+    # Поля диагностики также лежат на верхнем уровне записи.
     for field in (
         "sentence_count",
         "markdown_violation",
@@ -337,6 +340,165 @@ def test_resume_with_valid_last_line_without_newline_appends_safely(tmp_path):
         "article_or_doc_mentioned",
     ):
         assert field in records[0]
+
+
+@pytest.mark.parametrize(
+    ("summary", "answer_prefix", "expected_ok"),
+    [
+        ("Да. Можно.", "Да", True),
+        ("Да. Можно.", "Допускается", True),
+        ("Да. Можно.", "Разрешено", True),
+        ("Да. Можно.", "Нельзя", False),
+        ("Да. Можно.", "Не допускается", False),
+        ("Да. Можно.", "Нет", False),
+        ("Нет. Нельзя.", "Нет", True),
+        ("Нет. Нельзя.", "Нельзя", True),
+        ("Нет. Нельзя.", "Не допускается", True),
+        ("Нет. Нельзя.", "Запрещено", True),
+        ("Нет. Нельзя.", "Да", False),
+        ("Нет. Нельзя.", "Можно", False),
+        ("Нет. Нельзя.", "Разрешается", False),
+        ("Нет. Нельзя.", "Согласие требуется", False),
+        ("По норме. Нужно согласие.", "Нужно", True),
+        ("По норме. Нужно согласие.", "Необходимо", True),
+        ("По норме. Нужно согласие.", "Нет, нужно", False),
+        ("По норме. Нужно согласие.", "Не допускается", False),
+        ("Да. Можно.", "Согласно статье 18, брачный возраст может быть снижен", True),
+        ("Нет. Нельзя.", "Согласно статье 31, согласие работника не требуется", True),
+        ("Нет. Нельзя.", "Согласно статье 36, причинение вреда не является преступлением", True),
+        ("Нет. Нельзя.", "Согласно статье 3.1, действие не является административным правонарушением", True),
+        ("Нет. Нельзя.", "Согласно статье 5, такие действия не допускаются", True),
+        ("Нет. Нельзя.", "Согласно статье 5, это не предусмотрено", True),
+        ("Да. Можно.", "Согласно статье 5, такие действия запрещены", False),
+    ],
+)
+def test_verdict_ok_understands_natural_yes_no_forms(summary, answer_prefix, expected_ok):
+    item = make_item(expected_answer_summary=summary)
+    source = make_source(
+        TK,
+        "Документ: «Трудовой кодекс Республики Беларусь». Статья 321. Временный перевод",
+    )
+    answer = f"{answer_prefix}, статья 321: порядок согласия работника."
+
+    metrics = benchmark.compute_metrics(item, {"answer": answer, "sources": [source]}, 1.0)
+
+    assert metrics["verdict_ok"] is expected_ok
+    assert metrics["answer_pass"] is expected_ok
+
+
+def test_must_not_contain_keywords_fails_answer_pass():
+    kobs = "Кодекс Республики Беларусь о браке и семье.docx"
+    item = make_item(
+        expected_doc="Кодекс о браке и семье",
+        expected_articles=["190"],
+        expected_answer_summary="По норме. Статья 190 КоБС.",
+        must_contain_keywords=["190", "наследи"],
+        must_not_contain=["191"],
+    )
+    source = make_source(
+        kobs,
+        "Документ: «Кодекс Республики Беларусь о браке и семье». Статья 190. Обязанности ребенка вне семьи",
+    )
+    good = benchmark.compute_metrics(
+        item,
+        {"answer": "Статья 190 КоБС обязывает уважать историко-культурное наследие.", "sources": [source]},
+        1.0,
+    )
+    bad = benchmark.compute_metrics(
+        item,
+        {"answer": "Статья 190 или 191 КоБС обязывает уважать историко-культурное наследие.", "sources": [source]},
+        1.0,
+    )
+
+    assert good["keywords_ok"] is True
+    assert good["answer_pass"] is True
+    assert bad["keywords_ok"] is False
+    assert bad["answer_pass"] is False
+
+
+def test_norm_verdict_ignores_inner_negation_but_rejects_negative_lead():
+    item = make_item(
+        category="homonymy",
+        expected_doc="Уголовный кодекс",
+        expected_articles=["221"],
+        expected_answer_summary="По норме. Статья 221 УК.",
+        must_contain_keywords=["221", "штраф"],
+    )
+    source = make_source(
+        UK,
+        "Документ: «Уголовный кодекс Республики Беларусь». Статья 221. Изготовление",
+    )
+    normative = benchmark.compute_metrics(
+        item,
+        {
+            "answer": (
+                "Согласно статье 221 Уголовного кодекса, штраф не предусмотрен "
+                "за малозначительное деяние."
+            ),
+            "sources": [source],
+        },
+        1.0,
+    )
+    negative_lead = benchmark.compute_metrics(
+        item,
+        {
+            "answer": "Нельзя. Статья 221 Уголовного кодекса: штраф не предусмотрен.",
+            "sources": [source],
+        },
+        1.0,
+    )
+
+    assert normative["verdict_ok"] is True
+    assert normative["answer_pass"] is True
+    assert negative_lead["verdict_ok"] is False
+    assert negative_lead["answer_pass"] is False
+
+
+def test_resume_with_changed_question_text_does_not_reuse_stale_record(tmp_path):
+    item = make_item(id=1, question="Новый текст вопроса")
+    output = tmp_path / "raw.jsonl"
+    output.write_text(
+        json.dumps(
+            {
+                "run": 1,
+                "question_id": 1,
+                "question": "Старый текст вопроса",
+                "answer": "Нет, только с согласия работника, статья 321.",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+
+    def ask_fn(question: str):
+        calls.append(question)
+        return 200, {
+            "answer": "Нет, только с согласия работника, статья 321.",
+            "sources": [
+                make_source(
+                    TK,
+                    "Документ: «Трудовой кодекс Республики Беларусь». Статья 321. Временный перевод",
+                )
+            ],
+        }
+
+    records = benchmark.run_benchmark(
+        [item],
+        output,
+        runs=1,
+        resume=True,
+        ask_fn=ask_fn,
+        progress=lambda *args, **kwargs: None,
+    )
+
+    assert calls == ["Новый текст вопроса"]
+    assert len(records) == 1
+    lines = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0]["question"] == "Новый текст вопроса"
+    assert (lines[0]["run"], lines[0]["question_id"]) == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -350,6 +512,7 @@ def test_resume_with_valid_last_line_without_newline_appends_safely(tmp_path):
         lambda data: data[0].update({"must_contain_keywords": "согласия"}),
         lambda data: data[0].update({"expected_doc": ""}),
         lambda data: data[0].update({"question": "   "}),
+        lambda data: data[0].update({"must_not_contain": "191"}),
     ],
 )
 def test_load_dataset_rejects_invalid_items(tmp_path, mutate):

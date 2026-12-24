@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -26,6 +27,7 @@ from app.storage import Storage, StoredDocument
 
 # Папка со статикой (index.html, app.js, style.css) лежит рядом с main.py.
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+logger = logging.getLogger(__name__)
 
 
 class AskRequest(BaseModel):
@@ -42,6 +44,8 @@ def document_to_dict(document: StoredDocument) -> dict:
         "uploaded_at": document.uploaded_at,
         "sha256": document.sha256,
         "chunk_count": document.chunk_count,
+        "index_version": document.index_version,
+        "needs_reindex": document.needs_reindex,
     }
 
 
@@ -97,6 +101,17 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
         # а не на каждый запрос. Сервисы кладём в application.state, чтобы маршруты брали их оттуда.
         app_settings = settings or Settings.from_env()
         app_storage = Storage(app_settings.db_path)
+        legacy_documents = [
+            document.filename
+            for document in app_storage.list_documents()
+            if document.needs_reindex
+        ]
+        if legacy_documents:
+            logger.warning(
+                "Документы загружены прежней версией индекса и требуют повторной "
+                "загрузки .docx: %s",
+                ", ".join(legacy_documents),
+            )
         app_embedder = LocalE5Embedder(app_settings.embedding_model)
         app_reranker = LocalReranker(app_settings.reranker_model)
         app_llm = LocalLlamaLLM(

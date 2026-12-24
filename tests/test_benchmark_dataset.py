@@ -60,9 +60,9 @@ def article_chunks(filename: str):
     chunks = chunk_docx(data, filename=filename)
     result: dict[str, list[str]] = {}
     for chunk in chunks:
-        header, _, body = chunk.partition("\n")
+        header, _, _ = chunk.partition("\n")
         for match in re.finditer(r"Статья\s+(\d+(?:\.\d+)*)\.", header):
-            result.setdefault(match.group(1), []).append(body)
+            result.setdefault(match.group(1), []).append(chunk)
     return result
 
 
@@ -106,6 +106,59 @@ def test_dataset_category_balance_and_hallucination_subtypes():
     absent_norms = [item for item in hallucinations if item not in false_premise]
     assert len(false_premise) == 4, [item["question"] for item in false_premise]
     assert len(absent_norms) == 4, [item["question"] for item in absent_norms]
+
+
+REVIEWER_CONTROL_QUERIES = {
+    "Расторжение договора патронатного воспитания в какой статье регулируется": {
+        "expected_doc": "Кодекс о браке и семье",
+        "expected_articles": ["175"],
+        "keywords": {"175", "расторг", "патронатн"},
+        "summary_prefix": "По норме.",
+    },
+    "Могут ли меня перевести на другую работу в другой местности без моего согласия?": {
+        "expected_doc": "Трудовой кодекс",
+        "expected_articles": ["33", "321"],
+        "keywords": {"согласия", "только"},
+        "summary_prefix": "Нет.",
+    },
+    (
+        "какая статья регулирует отношение ребенка к историко-культурному наследию "
+        "Республики Беларусь и других народов, бережное отношение к природе"
+    ): {
+        "expected_doc": "Кодекс о браке и семье",
+        "expected_articles": ["190"],
+        "keywords": {"190", "наследи", "природ"},
+        "summary_prefix": "По норме.",
+        "must_not_contain": {"191"},
+    },
+    "что предусмотрено за изготовление поддельных денег": {
+        "expected_doc": "Уголовный кодекс",
+        "expected_articles": ["221"],
+        "keywords": {"221", "свобод", "штраф"},
+        "summary_prefix": "По норме.",
+    },
+    "что предусмотрено за изготовление поддельных денег организованной группой": {
+        "expected_doc": "Уголовный кодекс",
+        "expected_articles": ["221"],
+        "keywords": {"221", "пяти|5", "пятнадцати|15", "штраф"},
+        "summary_prefix": "По норме.",
+    },
+}
+
+
+def test_dataset_contains_five_exact_reviewer_control_queries():
+    data = load_dataset()
+    by_question = {item["question"]: item for item in data}
+
+    for question, expected in REVIEWER_CONTROL_QUERIES.items():
+        assert question in by_question, f"Нет точного запроса ревьюера: {question}"
+        item = by_question[question]
+        assert item["expected_doc"] == expected["expected_doc"]
+        assert item["expected_articles"] == expected["expected_articles"]
+        assert expected["keywords"] <= set(item["must_contain_keywords"])
+        assert item["expected_answer_summary"].strip().startswith(expected["summary_prefix"])
+        if "must_not_contain" in expected:
+            assert expected["must_not_contain"] <= set(item.get("must_not_contain", []))
 
 
 def test_dataset_expected_articles_and_keywords_exist_in_real_demo_documents():

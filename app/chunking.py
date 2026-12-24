@@ -15,6 +15,7 @@ class DocumentExtractionError(ValueError):
 
 
 _ARTICLE_RE = re.compile(r"^Статья\s+(\d+(?:[.\-]\d+)*)\.\s*(.+)$")
+_STYLED_ARTICLE_RE = re.compile(r"^Статья\s+(\d+(?:[.\-]\d+)*)\b\.?(?:\s+(.+))?$")
 _SECTION_RE = re.compile(r"^(?:РАЗДЕЛ|Раздел)\s+([IVXLCDM]+|\d+)[.\s]*(.*)$")
 _SUBSECTION_RE = re.compile(r"^(?:ПОДРАЗДЕЛ|Подраздел)\s+(\d+)[.\s]*(.*)$")
 _CHAPTER_RE = re.compile(r"^(?:ГЛАВА|Глава)\s+(\d+)[.\s]*(.*)$")
@@ -23,6 +24,14 @@ _PART_RE = re.compile(r"^(ОБЩАЯ\s+ЧАСТЬ|ОСОБЕННАЯ\s+ЧАСТ�
 _TOC_TITLES = {"СОДЕРЖАНИЕ", "ОГЛАВЛЕНИЕ"}
 # Короткий нумерованный подзаголовок без знаков конца предложения («1. Общие положения»).
 _SUBHEADING_RE = re.compile(r"^\d+\.\s+[А-ЯЁ][^.;:!?–-]{0,200}$")
+# Служебные маркеры официальной преамбулы/истории изменений (не нормы права).
+_SERVICE_PREAMBLE_MARKERS = (
+    "изменения и дополнения",
+    "принят палатой представителей",
+    "одобрен советом республики",
+)
+_PAGE_NUMBER_RE = re.compile(r"^\d{1,4}$")
+_TOC_LEADER_RE = re.compile(r"(?:[.…·]{2,}|\s)\s*\d{1,4}\s*$")
 
 
 def _normalize_block(text: str) -> str:
@@ -101,6 +110,8 @@ def _heading_kind(block: _Block) -> str | None:
         return "section"
     if lowered.startswith(("подраздел ", "подраздел\t")):
         return "subsection"
+    if _STYLED_ARTICLE_RE.match(block.text.strip()):
+        return "article"
     # Прочие жирные/стилевые абзацы (например, «1. Общие положения» в ГК) — не глава:
     # не перезаписываем ими контекст главы.
     return None
@@ -121,23 +132,80 @@ def _next_non_empty(blocks: list[_Block], index: int) -> int | None:
     return None
 
 
+def _strip_toc_suffix(text: str) -> str:
+    """Убирает номер страницы и точки-заполнители в конце строки оглавления."""
+    return _TOC_LEADER_RE.sub("", text.strip()).strip()
+
+
+def _toc_entry_key(block: _Block) -> tuple[str, str] | None:
+    """Ключ заголовка для сопоставления строки оглавления с заголовком в теле."""
+    text = block.text.strip()
+    if not text:
+        return None
+    if _PAGE_NUMBER_RE.match(text):
+        return None
+    cleaned = _strip_toc_suffix(text)
+    kind = _heading_kind(block)
+    if kind is None:
+        kind = _canonical_heading_kind(cleaned)
+    if kind is None:
+        return None
+    normalized = re.sub(r"[\s.:;,\-–—()«»\"']+", " ", cleaned).strip().casefold()
+    return kind, normalized
+
+
+def _is_toc_entry_like(block: _Block) -> bool:
+    """Строка похожа на элемент оглавления, а не на текст нормы."""
+    text = block.text.strip()
+    if not text:
+        return False
+    if _is_structural_heading(block):
+        return True
+    if _PAGE_NUMBER_RE.match(text):
+        return True
+    cleaned = _strip_toc_suffix(text)
+    if _SUBHEADING_RE.match(text) or _SUBHEADING_RE.match(cleaned):
+        return True
+    if re.search(r"[.…·]{2,}\s*\d{1,4}$", text) and len(text) <= 300:
+        return True
+    if _canonical_heading_kind(cleaned) is not None:
+        return True
+    return False
+
+
 def _is_article_with_body(blocks: list[_Block], index: int) -> bool:
-    if not _ARTICLE_RE.match(blocks[index].text):
+    if _heading_kind(blocks[index]) != "article":
         return False
     following = _next_non_empty(blocks, index)
     if following is None:
         return False
-    return not _is_structural_heading(blocks[following])
+    # Нумерованный подзаголовок («1. Общие положения») в оглавлении — тоже
+    # строка оглавления, а не начало текста нормы.
+    return not _is_toc_entry_like(blocks[following])
 
 
 def _find_body_start(blocks: list[_Block], start: int, toc_index: int) -> int:
     """Ищет начало основной части после оглавления.
 
-    В оглавлении заголовки статей идут подряд и за ними следуют только другие
-    заголовки. В основной части после заголовка статьи идёт обычный текст нормы,
-    поэтому первая статья, за которой стоит содержательный абзац, и есть начало
-    тела документа. От неё назад добираем ближайшие заголовки части/раздела/главы.
+    Надёжный признак: первый заголовок оглавления повторяется в теле документа
+    (возможно, без точек-заполнителей и номеров страниц). Тогда тело начинается
+    с этого повторного вхождения. Если повтор не найден, используется запасная
+    эвристика: первая статья, за которой идёт содержательный абзац, а не
+    очередная строка оглавления (заголовок/подзаголовок/номер страницы).
     """
+    first_entry_index: int | None = None
+    first_entry_key: tuple[str, str] | None = None
+    for index in range(toc_index + 1, len(blocks)):
+        key = _toc_entry_key(blocks[index])
+        if key is not None:
+            first_entry_index = index
+            first_entry_key = key
+            break
+    if first_entry_index is not None and first_entry_key is not None:
+        for index in range(first_entry_index + 1, len(blocks)):
+            if _toc_entry_key(blocks[index]) == first_entry_key:
+                return index
+
     article_index: int | None = None
     for index in range(toc_index + 1, len(blocks)):
         if _is_article_with_body(blocks, index):
@@ -147,7 +215,7 @@ def _find_body_start(blocks: list[_Block], start: int, toc_index: int) -> int:
     if article_index is None:
         # Оглавление есть, но статей с текстом не нашлось — пропускаем строки-заголовки.
         index = toc_index + 1
-        while index < len(blocks) and _is_structural_heading(blocks[index]):
+        while index < len(blocks) and _is_toc_entry_like(blocks[index]):
             index += 1
         return index
 
@@ -246,8 +314,26 @@ class _Unit:
     subsection: str | None = None
     part: str | None = None
     chapter: str | None = None
+    paragraph_sign: str | None = None
     article: str | None = None
     paragraphs: list[_Block] = field(default_factory=list)
+
+
+def _notes_scope(unit: _Unit) -> str | None:
+    if unit.article is not None or not unit.paragraphs:
+        return None
+    first_text = unit.paragraphs[0].text.lstrip().lower()
+    if not first_text.startswith("примечани"):
+        return None
+    if unit.paragraph_sign:
+        return "Примечания к параграфу"
+    if unit.chapter:
+        return "Примечания к главе"
+    if unit.section:
+        return "Примечания к разделу"
+    if unit.part:
+        return "Примечания к части кодекса"
+    return "Примечания"
 
 
 def _build_header(
@@ -266,8 +352,14 @@ def _build_header(
         parts.append(f"Часть кодекса: {unit.part}")
     if unit.chapter:
         parts.append(f"Глава: {unit.chapter}")
+    if unit.paragraph_sign:
+        parts.append(f"Параграф: {unit.paragraph_sign}")
     if unit.article:
         parts.append(unit.article)
+    else:
+        scope = _notes_scope(unit)
+        if scope:
+            parts.append(scope)
     if part_total and part_total > 1 and part_index is not None:
         parts.append(f"Часть {part_index} из {part_total}")
     return ". ".join(parts)
@@ -286,10 +378,10 @@ def _parse_units(blocks: list[_Block]) -> list[_Unit]:
                 # абзац без точки в конце может быть нормой права.
                 units.append(current)
             else:
-                subsection_context = (current.subsection or "").startswith("§")
+                paragraph_context = current.paragraph_sign is not None
                 is_subheading_only = all(
                     _SUBHEADING_RE.match(block.text)
-                    and (block.bold or block.heading_style or subsection_context)
+                    and (block.bold or block.heading_style or paragraph_context)
                     for block in current.paragraphs
                 )
                 # Пропускаем только структурные подзаголовки без текста нормы
@@ -304,6 +396,7 @@ def _parse_units(blocks: list[_Block]) -> list[_Unit]:
             subsection=context.subsection,
             part=context.part,
             chapter=context.chapter,
+            paragraph_sign=context.paragraph_sign,
             article=article,
         )
 
@@ -315,19 +408,22 @@ def _parse_units(blocks: list[_Block]) -> list[_Unit]:
             context.section = text
             context.subsection = None
             context.chapter = None
+            context.paragraph_sign = None
             context.article = None
             continue
         if kind == "subsection":
             flush()
             context.subsection = text
             context.chapter = None
+            context.paragraph_sign = None
             context.article = None
             continue
         if kind == "paragraph_sign":
-            # «§ N. ...» — подзаголовок внутри главы. Он не должен разрывать статью
-            # и не должен приписывать последующий текст предыдущей статье.
+            # «§ N. ...» — подзаголовок внутри главы: храним отдельным полем
+            # и не затираем им реальный ПОДРАЗДЕЛ. Следующий текст относится
+            # к новому параграфу, а не к предыдущей статье.
             flush()
-            context.subsection = text
+            context.paragraph_sign = text
             context.article = None
             continue
         if kind == "part":
@@ -336,11 +432,13 @@ def _parse_units(blocks: list[_Block]) -> list[_Unit]:
             context.section = None
             context.subsection = None
             context.chapter = None
+            context.paragraph_sign = None
             context.article = None
             continue
         if kind == "chapter":
             flush()
             context.chapter = text
+            context.paragraph_sign = None
             context.article = None
             continue
         if kind == "article":
@@ -357,6 +455,7 @@ def _parse_units(blocks: list[_Block]) -> list[_Unit]:
             current.subsection = context.subsection
             current.part = context.part
             current.chapter = context.chapter
+            current.paragraph_sign = context.paragraph_sign
             current.article = context.article
         current.paragraphs.append(block)
 
@@ -364,21 +463,48 @@ def _parse_units(blocks: list[_Block]) -> list[_Unit]:
     return units
 
 
+def _looks_like_document_title(block: _Block) -> bool:
+    """Название документа — явная короткая строка-заголовок, а не первый абзац текста."""
+    if block.is_table or block.heading_style or _is_structural_heading(block):
+        return False
+    text = block.text.strip()
+    if not text or _is_toc_marker(text):
+        return False
+    if len(text) > 160:
+        return False
+    if re.search(r"[.!?;]\s*$", text):
+        return False
+    if re.search(r"[.!?]\s+(?=[А-ЯЁA-Z])", text):
+        return False
+    if len(text.splitlines()) > 1:
+        return False
+    return text[0].isupper() or text[0] in "«\"№("
+
+
 def _document_title(blocks: list[_Block], fallback: str | None) -> tuple[str, int]:
-    # Названием считаем только первый обычный абзац и только если в документе
-    # есть что-то ещё: одиночный абзац или таблица не должны «съедаться» как title.
-    if len(blocks) >= 2:
-        first = blocks[0]
-        if (
-            not first.is_table
-            and not _is_structural_heading(first)
-            and not _is_toc_marker(first.text)
-            and not first.heading_style
-        ):
-            return first.text, 1
+    # Название берём только по явным признакам (короткая строка без знаков конца
+    # предложения, оформление/стиль), иначе используем запасное имя из файла.
+    if blocks and not blocks[0].is_table and _looks_like_document_title(blocks[0]):
+        if len(blocks) >= 2 or blocks[0].heading_style:
+            return blocks[0].text, 1
     if fallback:
         return fallback, 0
     return "Документ", 0
+
+
+def _has_service_preamble(blocks: list[_Block], start: int, end: int) -> bool:
+    for block in blocks[start:end]:
+        lowered = block.text.casefold()
+        if any(marker in lowered for marker in _SERVICE_PREAMBLE_MARKERS):
+            return True
+    return False
+
+
+def _first_structural_heading(blocks: list[_Block], start: int) -> int | None:
+    for index in range(start, len(blocks)):
+        if _heading_kind(blocks[index]) is not None:
+            return index
+    return None
 
 
 def chunk_docx(
@@ -422,7 +548,17 @@ def chunk_docx(
     if toc_index is not None:
         body_start = _find_body_start(blocks, content_start, toc_index)
     else:
-        body_start = content_start
+        first_heading = _first_structural_heading(blocks, content_start)
+        if (
+            first_heading is not None
+            and first_heading > content_start
+            and _has_service_preamble(blocks, content_start, first_heading)
+        ):
+            # Официальная преамбула и история изменений (до первого раздела/главы/статьи)
+            # не являются нормами права и в индекс не попадают.
+            body_start = first_heading
+        else:
+            body_start = content_start
 
     units = _parse_units(blocks[body_start:])
     result: list[str] = []
@@ -439,93 +575,3 @@ def chunk_docx(
     if not result:
         raise DocumentExtractionError("Не удалось извлечь текст из документа .docx.")
     return result
-
-
-def extract_docx_text(data: bytes) -> str:
-    """Достаёт текст из абзацев и таблиц .docx в порядке документа (без оглавления)."""
-    if not data:
-        raise DocumentExtractionError("Файл пустой.")
-    try:
-        document = Document(io.BytesIO(data))
-    except Exception as exc:
-        raise DocumentExtractionError(
-            "Не удалось прочитать документ .docx. Убедитесь, что файл не повреждён."
-        ) from exc
-
-    blocks = _extract_blocks(document)
-    if not blocks:
-        raise DocumentExtractionError("Не удалось извлечь текст из документа .docx.")
-
-    _, content_start = _document_title(blocks, None)
-    toc_index: int | None = None
-    for index in range(content_start, len(blocks)):
-        if _is_toc_marker(blocks[index].text):
-            toc_index = index
-            break
-    body_start = (
-        _find_body_start(blocks, content_start, toc_index)
-        if toc_index is not None
-        else content_start
-    )
-    body = [block.text for block in blocks[body_start:]]
-    if not body:
-        body = [block.text for block in blocks]
-    return "\n".join(body)
-
-
-def _is_word_start(text: str, index: int) -> bool:
-    return text[index] != " " and (index == 0 or text[index - 1] == " ")
-
-
-def chunk_text(text: str, chunk_size: int = 800, overlap: int = 100) -> list[str]:
-    """Старая функция посимвольного чанкования (оставлена для совместимости).
-
-    Индексация документов использует :func:`chunk_docx`.
-    """
-    if chunk_size <= 0:
-        raise ValueError("chunk_size должен быть положительным")
-    if overlap <= 0 or overlap >= chunk_size:
-        raise ValueError("overlap должен быть больше 0 и меньше chunk_size")
-
-    normalized = _normalize_block(text)
-    if not normalized:
-        return []
-    length = len(normalized)
-    if length <= chunk_size:
-        return [normalized]
-
-    overlap_low = max(1, overlap - 20)
-    overlap_high = min(chunk_size - 1, overlap + 20)
-
-    chunks: list[str] = []
-    start = 0
-    while start < length:
-        end = min(start + chunk_size, length)
-        if end < length:
-            space = normalized.rfind(" ", start + 1, end + 1)
-            if space > start:
-                end = space
-
-        chunk = normalized[start:end].strip()
-        if chunk:
-            chunks.append(chunk)
-        if end >= length:
-            break
-
-        desired = end - overlap
-        low = max(start + 1, end - overlap_high)
-        high = max(low, end - overlap_low)
-        candidates = [
-            index
-            for index in range(low, min(high, length - 1) + 1)
-            if _is_word_start(normalized, index)
-        ]
-        if candidates:
-            next_start = min(candidates, key=lambda index: (abs(index - desired), index))
-        else:
-            next_start = min(max(desired, low), high)
-        if next_start <= start:
-            next_start = end
-        start = next_start
-
-    return chunks

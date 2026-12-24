@@ -8,7 +8,13 @@ import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 
-from app.ask import NO_INFO_MESSAGE, AskService, build_messages
+from app.ask import (
+    CONSENT_FOCUS_WITH,
+    CONSENT_FOCUS_WITHOUT,
+    NO_INFO_MESSAGE,
+    AskService,
+    build_messages,
+)
 from app.chunking import chunk_docx
 from app.config import Settings
 from app.retrieval import Retriever
@@ -299,47 +305,76 @@ def test_short_numbered_normative_paragraph_without_period_is_preserved(paragrap
     assert "1. Настоящий Кодекс вводится в действие" in combined
 
 
-def test_prompt_consent_rule_is_conditional_for_yes_no_questions():
+@pytest.mark.parametrize(
+    ("question", "expected_mode"),
+    [
+        (
+            "Можно ли временно перевести работника в другую местность без его согласия?",
+            "without_consent",
+        ),
+        (
+            "Можно ли временно перевести работника в другую местность с его письменного согласия?",
+            "with_consent",
+        ),
+        (
+            "Можно ли перевести работника при наличии письменного согласия работника?",
+            "with_consent",
+        ),
+        ("Что нужно для перевода в другую местность?", None),
+    ],
+)
+def test_consent_question_focus_is_derived_from_question(question, expected_mode):
+    from app.ask import consent_question_mode
+
+    assert consent_question_mode(question) == expected_mode
+
+
+def test_build_messages_focuses_llm_on_without_consent_and_preserves_fragments():
     chunk = StoredChunk(
         id=1,
         document_id=1,
         filename="ТК.docx",
         ordinal=0,
         text=(
-            "Документ: «Трудовой кодекс». Статья 321. Временный перевод\n"
-            "Временный перевод в другую местность допускается с письменного согласия работника."
+            "Документ: «Трудовой кодекс». Статья 33. Временный перевод\n"
+            "Временный перевод в другую местность допускается только с согласия работника."
         ),
         embedding=[1.0],
     )
-    system = build_messages("Что нужно для перевода в другую местность?", [chunk])[0][
-        "content"
-    ].lower()
+    question = "Можно ли временно перевести работника в другую местность без его согласия?"
+    messages = build_messages(question, [chunk])
 
-    assert "если вопрос" in system
-    assert "можно ли" in system
-    assert "что нужно" in system
-    assert "не начиная с «нет»" in system
+    system = messages[0]["content"]
+    user = messages[1]["content"]
+    assert NO_INFO_MESSAGE in system
+    assert chunk.text in user
+    assert question in user
+    assert CONSENT_FOCUS_WITHOUT in user
+    assert CONSENT_FOCUS_WITH not in user
 
 
-def test_prompt_requires_unambiguous_conclusion_and_precise_terms():
+def test_build_messages_focuses_llm_on_with_consent_without_forcing_no():
     chunk = StoredChunk(
         id=1,
         document_id=1,
         filename="ТК.docx",
         ordinal=0,
         text=(
-            "Документ: «Трудовой кодекс». Статья 321. Временный перевод\n"
-            "Временный перевод в другую местность допускается с письменного согласия работника."
+            "Документ: «Трудовой кодекс». Статья 33. Временный перевод\n"
+            "Временный перевод в другую местность допускается только с согласия работника."
         ),
         embedding=[1.0],
     )
-    system = build_messages("Можно ли перевести в другую местность без согласия?", [chunk])[0][
-        "content"
-    ].lower()
+    question = "Можно ли временно перевести работника в другую местность с его письменного согласия?"
+    messages = build_messages(question, [chunk])
 
-    assert "не подменяй термин" in system
-    assert "не противоречь" in system
-    assert "однозначно" in system
+    system = messages[0]["content"]
+    user = messages[1]["content"]
+    assert NO_INFO_MESSAGE in system
+    assert chunk.text in user
+    assert CONSENT_FOCUS_WITH in user
+    assert CONSENT_FOCUS_WITHOUT not in user
+    assert CONSENT_FOCUS_WITH != CONSENT_FOCUS_WITHOUT
 
 
 def test_api_ask_sources_document_page_and_download_are_integrated(tmp_path, monkeypatch):

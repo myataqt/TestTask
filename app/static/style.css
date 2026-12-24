@@ -241,6 +241,16 @@ a {
     background: #fbeceb;
 }
 
+.reindex-warning {
+    margin: 0 0 12px;
+    padding: 8px 10px;
+    border: 1px solid #d8b56a;
+    background: #fff8e5;
+    color: #6b4e00;
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+}
+
 /* Блок ответа и карточки фрагментов на странице документа */
 .answer-area {
     min-width: 0;

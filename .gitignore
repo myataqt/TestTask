@@ -6,41 +6,34 @@
 *.key
 secrets/
 
-# Зависимости и сборка
-node_modules/
-dist/
-build/
-out/
-coverage/
+# Python
 .venv/
 venv/
 __pycache__/
-*.pyc
-target/
-bin/
-obj/
+*.py[cod]
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
 .coverage
+.coverage.*
 htmlcov/
 *.egg-info/
+build/
+dist/
 
-# Данные приложения и локальные модели
+# Данные и модели проекта
 data/
 models/
-
-# Логи и временные файлы
 *.log
+*.gguf
+*.db
+*.sqlite*
+
+# Временные файлы и IDE
 tmp/
 temp/
 .cache/
-playwright-report/
-test-results/
-
-# ОС и IDE
 .DS_Store
 Thumbs.db
 .idea/
-.vscode/*
-!.vscode/extensions.json
+.vscode/

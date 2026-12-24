@@ -12,7 +12,7 @@ def contextual_chunks(demo_chunks: list[str], title: str) -> list[tuple[str, str
     return result
 
 
-def test_ac_6_1_patronage_contract_termination_article_175(demo_chunks):
+def test_patronage_contract_termination_article_175(demo_chunks):
     matches = contextual_chunks(demo_chunks, "Статья 175. Договор патронатного воспитания")
     assert matches, "В индексе нет статьи 175 КоБС"
     assert any(
@@ -22,7 +22,7 @@ def test_ac_6_1_patronage_contract_termination_article_175(demo_chunks):
     assert all("Статья 175. Договор патронатного воспитания" in header for header, _ in matches)
 
 
-def test_ac_6_2_transfer_to_another_locality_requires_consent_articles_321_and_33(demo_chunks):
+def test_transfer_to_another_locality_requires_consent_articles_321_and_33(demo_chunks):
     art_321 = contextual_chunks(demo_chunks, "Статья 321. Временный перевод")
     assert art_321, "В индексе нет статьи 321 ТК («Временный перевод»)"
     assert any("письменного согласия работника" in body for _, body in art_321)
@@ -42,7 +42,7 @@ def test_ac_6_2_transfer_to_another_locality_requires_consent_articles_321_and_3
     )
 
 
-def test_ac_6_3_child_respect_for_heritage_is_article_190(demo_chunks):
+def test_child_respect_for_heritage_is_article_190(demo_chunks):
     matches = contextual_chunks(demo_chunks, "Статья 190. Обязанности ребенка вне семьи")
     assert matches, "В индексе нет статьи 190 КоБС"
     relevant = [
@@ -56,7 +56,7 @@ def test_ac_6_3_child_respect_for_heritage_is_article_190(demo_chunks):
         assert "Статья 191" not in header
 
 
-def test_ac_6_4_counterfeit_money_article_221_parts_1_and_2(demo_chunks):
+def test_counterfeit_money_article_221_parts_1_and_2(demo_chunks):
     title = "Статья 221. Изготовление, хранение либо сбыт поддельных денег или ценных бумаг"
     matches = contextual_chunks(demo_chunks, title)
     assert matches, "В индексе нет статьи 221 УК"
