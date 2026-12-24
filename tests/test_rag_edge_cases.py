@@ -8,13 +8,7 @@ import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 
-from app.ask import (
-    CONSENT_FOCUS_WITH,
-    CONSENT_FOCUS_WITHOUT,
-    NO_INFO_MESSAGE,
-    AskService,
-    build_messages,
-)
+from app.ask import NO_INFO_MESSAGE, AskService, build_messages
 from app.chunking import chunk_docx
 from app.config import Settings
 from app.retrieval import Retriever
@@ -304,31 +298,7 @@ def test_short_numbered_normative_paragraph_without_period_is_preserved(paragrap
     assert "1. Настоящий Кодекс вводится в действие" in combined
 
 
-@pytest.mark.parametrize(
-    ("question", "expected_mode"),
-    [
-        (
-            "Можно ли временно перевести работника в другую местность без его согласия?",
-            "without_consent",
-        ),
-        (
-            "Можно ли временно перевести работника в другую местность с его письменного согласия?",
-            "with_consent",
-        ),
-        (
-            "Можно ли перевести работника при наличии письменного согласия работника?",
-            "with_consent",
-        ),
-        ("Что нужно для перевода в другую местность?", None),
-    ],
-)
-def test_consent_question_focus_is_derived_from_question(question, expected_mode):
-    from app.ask import consent_question_mode
-
-    assert consent_question_mode(question) == expected_mode
-
-
-def test_build_messages_focuses_llm_on_without_consent_and_preserves_fragments():
+def test_build_messages_preserves_fragments_and_question_without_extra_rules():
     chunk = StoredChunk(
         id=1,
         document_id=1,
@@ -348,11 +318,11 @@ def test_build_messages_focuses_llm_on_without_consent_and_preserves_fragments()
     assert NO_INFO_MESSAGE in system
     assert chunk.text in user
     assert question in user
-    assert CONSENT_FOCUS_WITHOUT in user
-    assert CONSENT_FOCUS_WITH not in user
+    assert user.endswith(f"Вопрос пользователя: {question}")
+    assert "Фокус вопроса" not in user
 
 
-def test_build_messages_focuses_llm_on_with_consent_without_forcing_no():
+def test_build_messages_keeps_general_rules_for_conditioned_question():
     chunk = StoredChunk(
         id=1,
         document_id=1,
@@ -367,35 +337,32 @@ def test_build_messages_focuses_llm_on_with_consent_without_forcing_no():
     question = "Можно ли временно перевести работника в другую местность с его письменного согласия?"
     messages = build_messages(question, [chunk])
 
-    system = messages[0]["content"]
+    system = messages[0]["content"].casefold()
     user = messages[1]["content"]
-    assert NO_INFO_MESSAGE in system
+    assert "условия" in system
+    assert "исключения" in system
+    assert "оговорки" in system
+    assert "субъектов действия" in system
     assert chunk.text in user
-    assert CONSENT_FOCUS_WITH in user
-    assert CONSENT_FOCUS_WITHOUT not in user
-    assert CONSENT_FOCUS_WITH != CONSENT_FOCUS_WITHOUT
+    assert question in user
 
 
 @pytest.mark.parametrize(
-    ("question", "expected_mode", "answer"),
+    ("question", "answer"),
     [
         (
             "Можно ли временно перевести работника в другую местность без его согласия?",
-            "without_consent",
             "Нет, временный перевод в другую местность допускается только с согласия работника (статья 33 ТК).",
         ),
         (
             "Можно ли временно перевести работника в другую местность с его письменного согласия?",
-            "with_consent",
             "Да, временный перевод в другую местность допускается с письменного согласия работника (статья 33 ТК).",
         ),
     ],
 )
-def test_ask_returns_focused_mock_llm_answer_for_both_consent_modes(
-    question, expected_mode, answer
+def test_ask_returns_answer_with_sources_without_question_specific_prompt_tail(
+    question, answer
 ):
-    from app.ask import consent_question_mode
-
     chunk = StoredChunk(
         id=1,
         document_id=1,
@@ -426,16 +393,12 @@ def test_ask_returns_focused_mock_llm_answer_for_both_consent_modes(
     llm = RecordingLLM()
     result = AskService(ChunkRetriever(), llm).ask(question)
 
-    assert consent_question_mode(question) == expected_mode
     assert result.answer == answer
     assert result.sources == [chunk]
     user = llm.messages[0][1]["content"]
-    if expected_mode == "without_consent":
-        assert CONSENT_FOCUS_WITHOUT in user
-        assert CONSENT_FOCUS_WITH not in user
-    else:
-        assert CONSENT_FOCUS_WITH in user
-        assert CONSENT_FOCUS_WITHOUT not in user
+    assert chunk.text in user
+    assert question in user
+    assert "Фокус вопроса" not in user
 
 
 def test_api_ask_sources_document_page_and_download_are_integrated(tmp_path, monkeypatch):

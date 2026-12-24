@@ -57,7 +57,16 @@ def test_work_summary_metadata_is_clean_and_consistent_with_content():
     assert app.get("Paragraphs") == str(stats["Paragraphs"])
     assert app.get("Lines") == str(stats["Lines"])
     assert int(app["Words"]) == stats["Words"] > 200
-    assert int(app["Paragraphs"]) == stats["Paragraphs"] == len(document.paragraphs)
+    total_paragraphs = sum(1 for _ in builder._iter_document_paragraphs(document))
+    assert int(app["Paragraphs"]) == stats["Paragraphs"] == total_paragraphs
+    assert len(document.tables) == 1
+    assert len(document.tables[0].rows) == 6
+    assert [cell.text for cell in document.tables[0].rows[0].cells] == [
+        "Подсистема",
+        "Было (первый коммит abf365d)",
+        "Стало (последний коммит v2.2)",
+        "Где смотреть в коде",
+    ]
 
 
 def test_work_summary_formatting_matches_source_report_style():
@@ -69,7 +78,7 @@ def test_work_summary_formatting_matches_source_report_style():
     assert section.right_margin == 539750
     assert section.top_margin == 720090
     assert section.bottom_margin == 720090
-    assert len(document.paragraphs) == 11
+    assert len(document.paragraphs) == 13
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     for paragraph in document.paragraphs:
         assert paragraph.style.name == "Normal"
@@ -81,6 +90,14 @@ def test_work_summary_formatting_matches_source_report_style():
             assert str(run.font.color.rgb).upper() == "222222"
             shd = run._element.find(".//w:shd", ns)
             assert shd is not None and shd.get("{%s}fill" % ns["w"]) == "FAF9F7"
+    for row in document.tables[0].rows:
+        for cell in row.cells:
+            for paragraph in cell.paragraphs:
+                for run in paragraph.runs:
+                    assert run.font.name == "Times New Roman"
+                    assert run.font.size is not None and run.font.size.pt == 10
+                    shd = run._element.find(".//w:shd", ns)
+                    assert shd is not None and shd.get("{%s}fill" % ns["w"]) == "FAF9F7"
 
 
 def test_work_summary_describes_dataset_split_and_test_limitations():
@@ -90,6 +107,38 @@ def test_work_summary_describes_dataset_split_and_test_limitations():
 
     assert "общие 45 вопросов" in lowered
     assert "5 контрольных вопросов" in lowered
+    assert "abf365d" in lowered
+    assert "v2.2" in lowered
     assert "pytest" in lowered
     assert "reranker" in lowered
     assert "benchmark_raw_results.jsonl" in lowered
+    assert "250/250" in lowered
+    assert "intfloat/multilingual-e5-small" in text
+    assert "baai/bge-reranker-v2-m3" in lowered
+    assert "qwen3.5-4b-q4_k_m.gguf" in lowered
+    assert "candidate_k=32" in lowered
+    assert "source_n=6" in lowered
+    table_text = "\n".join(
+        cell.text
+        for row in document.tables[0].rows
+        for cell in row.cells
+    )
+    for subsystem in (
+        "Парсинг и структурный чанкинг .docx",
+        "Retrieval и reranking",
+        "Генерация и нормализация отказов",
+        "Хранение и миграция индекса SQLite",
+        "Тесты и валидация бенчмарка",
+    ):
+        assert subsystem in table_text
+    assert "app/chunking.py" in table_text
+    assert "app/ask.py" in table_text
+    assert "app/storage.py" in table_text
+
+
+def test_work_summary_rebuild_is_deterministic(tmp_path):
+    builder = _load_builder()
+    first = builder.build_summary(tmp_path / "first.docx")
+    second = builder.build_summary(tmp_path / "second.docx")
+
+    assert first.read_bytes() == second.read_bytes()

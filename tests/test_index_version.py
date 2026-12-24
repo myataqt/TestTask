@@ -88,6 +88,33 @@ def test_get_all_chunks_skips_legacy_documents(tmp_path):
     ]
 
 
+def test_count_chunks_ignores_legacy_documents(tmp_path):
+    storage = Storage(tmp_path / "rag.db")
+    storage.save_document(
+        filename="old.docx",
+        size_bytes=1,
+        uploaded_at="2026-01-01T00:00:00+00:00",
+        sha256="old",
+        chunks=["Старый фрагмент без контекста"],
+        embeddings=[[1.0, 0.0]],
+        index_version=0,
+    )
+
+    assert storage.count_chunks() == 0
+    assert storage.get_all_chunks() == []
+
+    storage.save_document(
+        filename="new.docx",
+        size_bytes=1,
+        uploaded_at="2026-01-02T00:00:00+00:00",
+        sha256="new",
+        chunks=["Документ: «Новый кодекс». Статья 1. Норма\nТекст"],
+        embeddings=[[1.0, 0.0]],
+    )
+
+    assert storage.count_chunks() == 1
+
+
 class _FakeEmbedder:
     def __init__(self, model_name):
         pass

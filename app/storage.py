@@ -231,9 +231,18 @@ class Storage:
         return [self._row_to_chunk(row) for row in rows]
 
     def count_chunks(self) -> int:
-        # Нужен, чтобы отличить «документов нет вообще» от «документы есть, но ничего не подошло».
+        # Считаем только актуальные фрагменты, чтобы отличить «документов нет вообще»
+        # от «документы есть, но ничего не подошло» с учётом версии индекса.
         with self._connection() as conn:
-            row = conn.execute("SELECT COUNT(*) AS total FROM chunks").fetchone()
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM chunks AS c
+                JOIN documents AS d ON d.id = c.document_id
+                WHERE d.index_version >= ?
+                """,
+                (CURRENT_INDEX_VERSION,),
+            ).fetchone()
         return int(row["total"])
 
     @staticmethod

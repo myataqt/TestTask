@@ -66,18 +66,30 @@ def test_system_prompt_has_no_hardcoded_articles_and_uses_fragment_headers():
         assert f"статьей {article}" not in prompt
     assert "перевод" not in prompt
     assert "другую местность" not in prompt
+    assert "согласи" not in prompt
     assert "из заголовка того фрагмента" in prompt
     assert "номер статьи и название кодекса" in prompt
 
 
-def test_consent_question_focus_still_adds_general_behavioral_rule():
-    chunk = make_chunk(CONTEXTUAL_TEXT)
-    messages = build_messages(
-        "Можно ли временно перевести работника в другую местность без его согласия?",
-        [chunk],
-    )
+def test_system_prompt_requires_conditions_exceptions_and_subjects():
+    prompt = SYSTEM_PROMPT.casefold()
 
-    assert "Фокус вопроса: БЕЗ согласия" in messages[1]["content"]
+    assert "условия" in prompt
+    assert "исключения" in prompt
+    assert "оговорки" in prompt
+    assert "субъектов действия" in prompt
+    assert "не смешивай разные правовые режимы" in prompt
+
+
+def test_build_messages_does_not_inject_question_specific_rules():
+    chunk = make_chunk(CONTEXTUAL_TEXT)
+    question = "Можно ли временно перевести работника в другую местность без его согласия?"
+    messages = build_messages(question, [chunk])
+
+    assert len(messages) == 2
+    assert messages[1]["content"].endswith(f"Вопрос пользователя: {question}")
+    assert "Фокус вопроса" not in messages[1]["content"]
+    assert chunk.text in messages[1]["content"]
 
 
 def test_build_messages_passes_contextual_fragments_and_question():
@@ -155,19 +167,13 @@ def test_no_sources_and_no_chunks_raises_no_documents_error():
     "answer",
     [
         (
-            "Нет, в Налоговом кодексе Республики Беларусь нет налога на владение драконами, "
-            "так как к местным налогам и сборам относятся только налог за владение собаками."
-        ),
-        (
-            "Нет, ответственность за управление дроном без шлема не предусмотрена "
-            "Уголовным кодексом Республики Беларусь."
-        ),
-        (
             "Статья 777 Кодекса об административных правонарушениях не упоминается "
             "в предоставленном фрагменте, поэтому в нем нет информации о наказании."
         ),
         "В предоставленном фрагменте нет информации по этому вопросу.",
         "Такая статья отсутствует в документе.",
+        "В загруженных документах нет сведений для ответа на этот вопрос.",
+        "Ответа на этот вопрос нет: в тексте отсутствуют данные о норме.",
     ],
 )
 def test_absence_of_norm_answers_are_recognized_as_no_info(answer):
@@ -183,6 +189,9 @@ def test_absence_of_norm_answers_are_recognized_as_no_info(answer):
         "Нет, статья 30 Трудового кодекса: перевод допускается только с согласия работника.",
         "Нет, действие в состоянии крайней необходимости не является преступлением.",
         "Да, работник вправе расторгнуть договор по соглашению сторон.",
+        "Штраф за данное деяние не предусмотрен статьей 221 Уголовного кодекса.",
+        "Уголовная ответственность за это не предусмотрена.",
+        "Нет, в Налоговом кодексе Республики Беларусь нет налога на владение драконами.",
     ],
 )
 def test_substantive_negative_legal_answers_are_not_no_info(answer):
@@ -191,15 +200,24 @@ def test_substantive_negative_legal_answers_are_not_no_info(answer):
 
 def test_expanded_no_info_answers_drop_sources_in_ask_service():
     chunk = make_chunk(CONTEXTUAL_TEXT)
-    answer = (
-        "Нет, в Налоговом кодексе Республики Беларусь нет налога на владение драконами."
-    )
+    answer = "В предоставленном фрагменте нет информации по этому вопросу."
     service = AskService(FakeRetriever([chunk]), RecordingLLM(answer))
 
     result = service.ask("Есть ли налог на драконов?")
 
     assert result.answer == NO_INFO_MESSAGE
     assert result.sources == []
+
+
+def test_substantive_negative_legal_answer_keeps_sources():
+    chunk = make_chunk(CONTEXTUAL_TEXT)
+    answer = "Штраф за данное деяние не предусмотрен статьей 221 Уголовного кодекса."
+    service = AskService(FakeRetriever([chunk]), RecordingLLM(answer))
+
+    result = service.ask("Предусмотрен ли штраф за изготовление поддельных денег?")
+
+    assert result.answer == answer
+    assert result.sources == [chunk]
 
 
 def test_empty_question_is_rejected_before_retrieval():

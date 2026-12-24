@@ -8,7 +8,6 @@ import sys
 import tempfile
 import zipfile
 from collections import defaultdict
-from datetime import UTC, datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -19,7 +18,10 @@ from docx.shared import Emu, Pt, RGBColor
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = ROOT / "docs" / "work_summary.docx"
-DEFAULT_RERUN_IDS = "6,45,46,48"
+# Фиксированная метка времени делает пересборку отчёта из одной ревизии
+# побайтно воспроизводимой и не зависит от момента запуска скрипта.
+REPORT_TIMESTAMP = "2026-12-24T20:00:00Z"
+ZIP_TIMESTAMP = (2026, 12, 24, 20, 0, 0)
 
 
 def _load_summary_module():
@@ -31,9 +33,17 @@ def _load_summary_module():
     return module
 
 
+def _iter_document_paragraphs(document):
+    yield from document.paragraphs
+    for table in document.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                yield from cell.paragraphs
+
+
 def compute_document_stats(document) -> dict[str, int]:
     """Считает статистику документа по фактическим абзацам для docProps/app.xml."""
-    texts = [paragraph.text for paragraph in document.paragraphs]
+    texts = [paragraph.text for paragraph in _iter_document_paragraphs(document)]
     full_text = "\n".join(texts)
     words = len(re.findall(r"\S+", full_text))
     chars_no_spaces = len("".join(full_text.split()))
@@ -60,6 +70,11 @@ def _format_count(stats: dict[str, object], name: str) -> str:
 
 def compute_metrics_for_summary(dataset: list[dict], records: list[dict]):
     summary = _load_summary_module()
+    summary.validate_coverage(dataset, records)
+    return _compute_metrics(dataset, records, summary)
+
+
+def _compute_metrics(dataset: list[dict], records: list[dict], summary):
     items_by_id = {int(item["id"]): item for item in dataset}
     normalized_records: list[dict] = []
     for record in records:
@@ -94,9 +109,8 @@ def compute_metrics_for_summary(dataset: list[dict], records: list[dict]):
 
 
 def _write_clean_core_xml(path: Path, *, title: str, subject: str) -> None:
-    now = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     xml = f"""<?xml version='1.0' encoding='UTF-8' standalone='yes'?>
-<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>{escape(title)}</dc:title><dc:subject>{escape(subject)}</dc:subject><dc:creator>Разработчик TestTask</dc:creator><cp:keywords>RAG; бенчмарк; pytest; локальные модели</cp:keywords><dc:description>Отчёт сформирован скриптом scripts/build_work_summary.py</dc:description><cp:lastModifiedBy>Разработчик TestTask</cp:lastModifiedBy><cp:revision>1</cp:revision><dcterms:created xsi:type="dcterms:W3CDTF">{now}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">{now}</dcterms:modified><dc:language>ru-RU</dc:language><cp:category>Отчёт о работе</cp:category></cp:coreProperties>"""
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>{escape(title)}</dc:title><dc:subject>{escape(subject)}</dc:subject><dc:creator>Разработчик TestTask</dc:creator><cp:keywords>RAG; бенчмарк; pytest; локальные модели</cp:keywords><dc:description>Отчёт сформирован скриптом scripts/build_work_summary.py</dc:description><cp:lastModifiedBy>Разработчик TestTask</cp:lastModifiedBy><cp:revision>1</cp:revision><dcterms:created xsi:type="dcterms:W3CDTF">{REPORT_TIMESTAMP}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">{REPORT_TIMESTAMP}</dcterms:modified><dc:language>ru-RU</dc:language><cp:category>Отчёт о работе</cp:category></cp:coreProperties>"""
     path.write_text(xml, encoding="utf-8")
 
 
@@ -107,7 +121,7 @@ def _write_clean_app_xml(path: Path, stats: dict[str, int]) -> None:
 
 
 def rewrite_docx_metadata(docx_path: Path, stats: dict[str, int], *, title: str, subject: str) -> None:
-    """Атомарно переписывает core.xml и app.xml в готовом .docx."""
+    """Атомарно переписывает core.xml/app.xml и фиксирует даты ZIP-записей."""
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_dir_path = Path(tmp_dir)
         core_path = tmp_dir_path / "core.xml"
@@ -120,6 +134,7 @@ def rewrite_docx_metadata(docx_path: Path, stats: dict[str, int], *, title: str,
                 tmp_docx, "w", compression=zipfile.ZIP_DEFLATED
             ) as target:
                 for item in source.infolist():
+                    item.date_time = ZIP_TIMESTAMP
                     if item.filename == "docProps/core.xml":
                         target.writestr(item, core_path.read_bytes())
                     elif item.filename == "docProps/app.xml":
@@ -131,18 +146,20 @@ def rewrite_docx_metadata(docx_path: Path, stats: dict[str, int], *, title: str,
             tmp_docx.unlink(missing_ok=True)
 
 
-def _set_times_properties(r_pr_element) -> None:
-    """Применяет оформление исходного отчёта: Times New Roman 14 pt, цвет 222222, фон FAF9F7."""
+def _set_times_properties(r_pr_element, *, size_half_points: int = 28, bold: bool = False) -> None:
+    """Применяет оформление отчёта: Times New Roman, цвет 222222, фон FAF9F7."""
     r_fonts = OxmlElement("w:rFonts")
     for attr in ("w:ascii", "w:hAnsi", "w:cs"):
         r_fonts.set(qn(attr), "Times New Roman")
     r_pr_element.append(r_fonts)
+    if bold:
+        r_pr_element.append(OxmlElement("w:b"))
     color = OxmlElement("w:color")
     color.set(qn("w:val"), "222222")
     r_pr_element.append(color)
     for tag in ("w:sz", "w:szCs"):
         size = OxmlElement(tag)
-        size.set(qn("w:val"), "28")
+        size.set(qn("w:val"), str(size_half_points))
         r_pr_element.append(size)
     shading = OxmlElement("w:shd")
     shading.set(qn("w:val"), "clear")
@@ -163,11 +180,44 @@ def _add_styled_paragraph(document, text: str):
     return paragraph
 
 
+def _set_table_cell(cell, text: str, *, bold: bool = False, width: int | None = None) -> None:
+    if width is not None:
+        cell.width = Emu(width)
+    paragraph = cell.paragraphs[0]
+    paragraph.style = paragraph.part.document.styles["Normal"]
+    p_pr = paragraph._p.get_or_add_pPr()
+    p_rpr = OxmlElement("w:rPr")
+    _set_times_properties(p_rpr, size_half_points=20, bold=bold)
+    p_pr.append(p_rpr)
+    run = paragraph.add_run(text)
+    _set_times_properties(
+        run._element.get_or_add_rPr(), size_half_points=20, bold=bold
+    )
+
+
+def _add_comparison_table(document, rows: list[tuple[str, str, str, str]]) -> None:
+    headers = (
+        "Подсистема",
+        "Было (первый коммит abf365d)",
+        "Стало (последний коммит v2.2)",
+        "Где смотреть в коде",
+    )
+    table = document.add_table(rows=1, cols=len(headers))
+    table.style = "Table Grid"
+    widths = (1420000, 1550000, 1550000, 1980000)
+    for index, text in enumerate(headers):
+        _set_table_cell(
+            table.rows[0].cells[index], text, bold=True, width=widths[index]
+        )
+    for row in rows:
+        cells = table.add_row().cells
+        for index, text in enumerate(row):
+            _set_table_cell(cells[index], text, width=widths[index])
+
+
 def build_document(
     dataset: list[dict],
     records: list[dict],
-    *,
-    rerun_ids: list[int],
 ) -> Document:
     common_stats, control_stats, by_question = compute_metrics_for_summary(dataset, records)
     problem_ids = [question_id for question_id in (45, 46, 48) if question_id in by_question]
@@ -181,7 +231,6 @@ def build_document(
         )
         problem_parts.append(f"ID {question_id}: {passed}/{len(question_records)}")
     problem_summary = "; ".join(problem_parts) if problem_parts else "нет данных"
-    rerun_ids_text = ", ".join(str(value) for value in rerun_ids) if rerun_ids else "нет"
 
     document = Document()
     section = document.sections[0]
@@ -198,77 +247,148 @@ def build_document(
     normal_style.font.size = Pt(14)
     normal_style.font.color.rgb = RGBColor(0x22, 0x22, 0x22)
 
-    texts = [
-        "Отчёт о доработке RAG-системы",
-        "1. Промпт, цитирование и отказы",
-        (
-            "Номер статьи и название кодекса берутся только из контекстного заголовка того "
-            "фрагмента, на который опирается ответ. Ответы оцениваются едиными правилами "
-            "упоминания статьи или кодекса. Демо-кодексы индексируются структурным чанкером "
-            ".docx: каждый фрагмент содержит путь документ → раздел → глава → статья."
-        ),
-        (
-            "Для отсечения нерелевантных фрагментов используется порог "
-            "RAG_RERANKER_MIN_SCORE (по умолчанию 0.05); порог настраивается через переменную "
-            "окружения и проверяется в диапазоне от 0 до 1. Ответы об отсутствии информации "
-            "нормализуются в AskService и возвращаются без источников."
-        ),
-        (
-            "Нормализация ответа об отсутствии информации в AskService приводит явные сообщения "
-            "об отсутствии нормы, статьи или информации во фрагментах к единому тексту отказа "
-            "с пустым списком источников. Содержательные отрицательные правовые ответы "
-            "сохраняются как обычные ответы с источниками. По провокациям: "
-            + problem_summary
-            + "."
-        ),
-        "2. Тесты и результаты бенчмарка",
-        (
-            "В датасете пять вопросов являются контрольными (ID 6, 12, 25, 31, 32); общие "
-            "проценты по 50 вопросам между разными ревизиями несопоставимы. Метрики раздельно "
-            "приведены для общих 45 вопросов и 5 контрольных вопросов, а сравнение со старой "
-            "ревизией ведётся по общим 45 вопросам."
-        ),
-        (
-            f"Общие 45 вопросов (225 записей): Recall@6 — {_format_count(common_stats, 'retrieval_hit')}, "
-            f"Top-1 — {_format_count(common_stats, 'top1_hit')}, строгий автотест ответа — "
-            f"{_format_count(common_stats, 'answer_pass')}, верный вывод — "
-            f"{_format_count(common_stats, 'verdict_ok')}. Новые 5 контрольных вопросов (25 записей): "
-            f"Recall@6 — {_format_count(control_stats, 'retrieval_hit')}, Top-1 — "
-            f"{_format_count(control_stats, 'top1_hit')}, строгий автотест ответа — "
-            f"{_format_count(control_stats, 'answer_pass')}, верный вывод — "
-            f"{_format_count(control_stats, 'verdict_ok')}."
-        ),
-        (
-            "Метрики рассчитаны по docs/benchmark_raw_results.jsonl. Для вопросов ID "
-            + rerun_ids_text
-            + " выполнен таргетный прогон с обновлением соответствующих строк JSONL; остальные "
-            "строки сохранены из предыдущего полного прогона. На 42 обычных вопросах общих 45 "
-            "Retrieval и Top-1 совпадают со старой ревизией; результаты по провокациям: "
-            + problem_summary
-            + ". Модульные тесты pytest проверяют структуру чанкинга, контекстные заголовки, "
-            "логику поиска, нормализацию отказов, API и расчёт метрик и не заменяют оценку "
-            "качества моделей e5, reranker и LLM."
-        ),
-        "3. Документация и состояние репозитория",
-        (
-            "README.md описывает установку, настройку поиска, команды тестирования и бенчмарка. "
-            "docs/BENCHMARK_REPORT.md формируется скриптом scripts/summarize_benchmark.py из "
-            "tests/eval_dataset_50.json и docs/benchmark_raw_results.jsonl раздельно для 45 общих "
-            "и 5 контрольных вопросов, с базой сравнения docs/benchmark_baseline_2a99878.jsonl. "
-            "docs/work_summary.docx пересобирается скриптом scripts/build_work_summary.py."
-        ),
-    ]
-    for text in texts:
-        _add_styled_paragraph(document, text)
+    _add_styled_paragraph(document, "Отчёт о доработке RAG-системы")
+    _add_styled_paragraph(document, "1. Ревизии и сопоставимость метрик")
+    _add_styled_paragraph(
+        document,
+        "Начало работы — первый коммит abf365d (version 1.0): посимвольный чанкер с "
+        "перекрытием 100 и отбор 8 кандидатов / 4 источников, без контекстных заголовков и "
+        "версии индекса. Финальный коммит — последний HEAD (v2.2): структурный контекстный "
+        "чанкер .docx, candidate_k=32, source_n=6, единый системный промпт с учётом условий и "
+        "исключений, уточнённая нормализация отказов, единый учёт версии индекса и полный "
+        "прогон 50×5. Сравнение «Было — Стало» ведётся между первым и последним коммитом; "
+        "количественное сопоставление метрик 50×5 с первым коммитом не приводится, так как в "
+        "нём использовался прежний набор вопросов, 5 пунктов которого позднее заменены "
+        "контрольными, а инфраструктура бенчмарка отсутствовала.",
+    )
+    _add_styled_paragraph(
+        document,
+        "2. Сводная таблица «Было (первый коммит abf365d) → Стало (последний коммит v2.2)»",
+    )
+    _add_comparison_table(
+        document,
+        [
+            (
+                "Парсинг и структурный чанкинг .docx",
+                "Посимвольная нарезка до 800 символов с перекрытием 100, без структуры и контекста.",
+                "Разбор абзацев и таблиц, оглавление, преамбула и история изменений, заголовки статей, "
+                "нарезка по предложениям, контекстный путь документ → раздел → глава → статья.",
+                "app/chunking.py: chunk_docx, _parse_units, _build_header, _pack_sentences",
+            ),
+            (
+                "Retrieval и reranking",
+                "Косинусный отбор 8 кандидатов, reranker оставляет 4 источника.",
+                "Косинусный отбор 32 кандидатов (RAG_CANDIDATE_K), reranker оценивает весь пул, "
+                "оставляет до 6 источников (RAG_SOURCE_N) с порогом RAG_RERANKER_MIN_SCORE=0.05.",
+                "app/config.py: Settings; app/retrieval.py: Retriever.retrieve",
+            ),
+            (
+                "Генерация и нормализация отказов",
+                "Общий промпт; отказ распознавался только по точному совпадению фразы.",
+                "Промпт требует учитывать условия, исключения, оговорки и субъектов действия; "
+                "контекстные отказы нормализуются в AskService, содержательные отрицательные ответы "
+                "сохраняют источники; декодирование детерминировано (temperature=0, seed=42).",
+                "app/ask.py: SYSTEM_PROMPT, _is_no_info_answer, AskService.ask; "
+                "app/local_models.py: LocalLlamaLLM.generate",
+            ),
+            (
+                "Хранение и миграция индекса SQLite",
+                "Без версии индекса и без предупреждения о несовместимых фрагментах.",
+                "CURRENT_INDEX_VERSION=2, миграция ALTER TABLE без потери данных, фильтрация старых "
+                "чанков в get_all_chunks и count_chunks, флаг needs_reindex в API и баннер в интерфейсе.",
+                "app/storage.py: Storage; app/main.py: create_app; app/static/app.js",
+            ),
+            (
+                "Тесты и валидация бенчмарка",
+                "Проверок чанкинга, API и метрик не было.",
+                "Автотесты pytest (unit и integration), датасет 50×5, пересчёт метрик из сырых "
+                "ответов, проверка покрытия, атомарный merge таргетных прогонов и сборка отчётов.",
+                "tests/; scripts/benchmark_50x5.py; scripts/summarize_benchmark.py; "
+                "scripts/build_work_summary.py",
+            ),
+        ],
+    )
+    _add_styled_paragraph(document, "3. Промпт, цитирование и отказы")
+    _add_styled_paragraph(
+        document,
+        "Номер статьи и название кодекса берутся только из контекстного заголовка того "
+        "фрагмента, на который опирается ответ. Системный промпт требует строго учитывать "
+        "условия, исключения, оговорки и субъектов действия из приведённых фрагментов и не "
+        "смешивать разные правовые режимы из разных пунктов. Ответы оцениваются едиными "
+        "правилами упоминания статьи или кодекса.",
+    )
+    _add_styled_paragraph(
+        document,
+        "Для отсечения нерелевантных фрагментов используется порог RAG_RERANKER_MIN_SCORE "
+        "(по умолчанию 0.05); порог настраивается через переменную окружения и проверяется "
+        "в диапазоне от 0 до 1. Ответы об отсутствии информации нормализуются в AskService "
+        "и возвращаются без источников.",
+    )
+    _add_styled_paragraph(
+        document,
+        "Нормализация ответа об отсутствии информации в AskService приводит явные сообщения "
+        "об отсутствии сведений в предоставленном контексте к единому тексту отказа с пустым "
+        "списком источников. Содержательные отрицательные правовые ответы сохраняются как "
+        "обычные ответы с источниками. По провокациям: " + problem_summary + ". "
+        "При этом ответ на ID 45 содержателен и корректен: он опирается на статью 9 "
+        "Налогового кодекса, где приведён закрытый перечень местных налогов (налог за "
+        "владение собаками, курортный сбор, сбор с заготовителей), поэтому метрики "
+        "retrieval_hit, top1_hit, verdict_ok и answer_pass равны False только из-за "
+        "формального правила бенчмарка для expected_doc=NONE, требующего отказа с пустыми "
+        "источниками; keywords_ok и article_or_doc_mentioned при этом равны True. "
+        "Ответ на ID 46 обоснован слабее: он утверждает, что вопрос регулируется КоАП, а не "
+        "УК, но не называет конкретную статью про управление дроном без шлема и опирается "
+        "на найденные статьи о дронах без прямого подтверждения условия про шлем. "
+        "Для ID 45 нужно выбрать политику: либо принять валидный отрицательный ответ и "
+        "обновить ожидание датасета и правило метрики, либо сохранить требование строгого "
+        "отказа; для ID 46 требуется отдельная проверка достаточности найденных норм.",
+    )
+    _add_styled_paragraph(document, "4. Тесты и результаты бенчмарка")
+    _add_styled_paragraph(
+        document,
+        "Параметры и модели соответствуют коду: chunk_size=800, candidate_k=32 (RAG_CANDIDATE_K), "
+        "source_n=6 (RAG_SOURCE_N), RAG_RERANKER_MIN_SCORE=0.05; intfloat/multilingual-e5-small, "
+        "BAAI/bge-reranker-v2-m3, Qwen3.5-4B-Q4_K_M.gguf; decoding temperature=0, top_p=1, seed=42.",
+    )
+    _add_styled_paragraph(
+        document,
+        "В датасете пять вопросов являются контрольными (ID 6, 12, 25, 31, 32); общие "
+        "проценты по 50 вопросам между разными ревизиями несопоставимы. Метрики раздельно "
+        "приведены для общих 45 вопросов и 5 контрольных вопросов финального прогона 50×5.",
+    )
+    metrics_text = (
+        f"Общие 45 вопросов (225 записей): Recall@6 — {_format_count(common_stats, 'retrieval_hit')}, "
+        f"Top-1 — {_format_count(common_stats, 'top1_hit')}, строгий автотест ответа — "
+        f"{_format_count(common_stats, 'answer_pass')}, верный вывод — "
+        f"{_format_count(common_stats, 'verdict_ok')}. Новые 5 контрольных вопросов (25 записей): "
+        f"Recall@6 — {_format_count(control_stats, 'retrieval_hit')}, Top-1 — "
+        f"{_format_count(control_stats, 'top1_hit')}, строгий автотест ответа — "
+        f"{_format_count(control_stats, 'answer_pass')}, верный вывод — "
+        f"{_format_count(control_stats, 'verdict_ok')}."
+    )
+    _add_styled_paragraph(document, metrics_text)
+    _add_styled_paragraph(
+        document,
+        f"Полный прогон 50×5 выполнен с нуля на финальной ревизии: "
+        f"{len(records)}/250 записей в docs/benchmark_raw_results.jsonl, ошибок выполнения "
+        f"запросов — {common_stats['errors'] + control_stats['errors']}. "
+        f"По провокациям среди общих 45 вопросов: {problem_summary}; содержательный "
+        f"ответ на ID 45 опирается на статью 9 Налогового кодекса, а ответ на ID 46 — "
+        f"более слабый вывод без конкретной статьи про шлем (подробнее в разделе 3). "
+        f"Модульные тесты pytest проверяют структуру чанкинга, контекстные заголовки, логику "
+        f"поиска, нормализацию отказов, API и расчёт метрик и не заменяют оценку качества "
+        f"моделей e5, reranker и LLM.",
+    )
     return document
 
 
-def build_summary(output_path: Path = DEFAULT_OUTPUT, rerun_ids: list[int] | None = None) -> Path:
+def build_summary(
+    output_path: Path = DEFAULT_OUTPUT,
+) -> Path:
     summary = _load_summary_module()
     dataset = summary.load_dataset()
     records = summary.load_records()
-    rerun_ids = rerun_ids or [6, 45, 46, 48]
-    document = build_document(dataset, records, rerun_ids=rerun_ids)
+    document = build_document(dataset, records)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     document.save(output_path)
     stats = compute_document_stats(document)
@@ -276,7 +396,7 @@ def build_summary(output_path: Path = DEFAULT_OUTPUT, rerun_ids: list[int] | Non
         output_path,
         stats,
         title="Отчёт о доработке RAG-системы",
-        subject="Итоги доработки и результаты таргетного бенчмарка",
+        subject="Итоги доработки и результаты полного бенчмарка 50×5",
     )
     return output_path
 
@@ -286,14 +406,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Пересобрать docs/work_summary.docx с нуля.")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
-    parser.add_argument(
-        "--rerun-ids",
-        default=DEFAULT_RERUN_IDS,
-        help="ID вопросов, обновлённых таргетным прогоном (через запятую).",
-    )
     args = parser.parse_args(argv)
-    rerun_ids = [int(part.strip()) for part in args.rerun_ids.split(",") if part.strip()]
-    output = build_summary(Path(args.output), rerun_ids=rerun_ids)
+    output = build_summary(Path(args.output))
     print(f"Документ пересобран: {output}")
     return 0
 
