@@ -1,7 +1,46 @@
+# Секреты и локальные настройки
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Зависимости и сборка
+node_modules/
+dist/
+build/
+out/
+coverage/
 .venv/
+venv/
 __pycache__/
 *.pyc
-.env
+target/
+bin/
+obj/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Данные приложения и локальные модели
 data/
 models/
+
+# Логи и временные файлы
 *.log
+tmp/
+temp/
+.cache/
+playwright-report/
+test-results/
+
+# ОС и IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

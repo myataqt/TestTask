@@ -19,8 +19,8 @@ class Settings:
     chunk_size: int = 800
     chunk_overlap: int = 100
     # Сколько кандидатов берём после поиска по векторам и сколько оставляем после reranker
-    candidate_k: int = 8
-    source_n: int = 4
+    candidate_k: int = 32
+    source_n: int = 6
     reranker_min_score: float = DEFAULT_RERANKER_MIN_SCORE
     # Локальные модели: имена по умолчанию, но пути обычно подставляются из models_dir
     embedding_model: str = "intfloat/multilingual-e5-small"
@@ -67,6 +67,29 @@ class Settings:
                 "Переменная RAG_LLM_GPU_LAYERS должна быть неотрицательной "
                 "(0 — режим CPU)."
             )
+
+        def read_positive_int(name: str, default: int) -> int:
+            raw = os.environ.get(name)
+            if raw is None or not raw.strip():
+                return default
+            try:
+                value = int(raw)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Переменная {name} должна быть целым числом."
+                ) from exc
+            if value <= 0:
+                raise ValueError(
+                    f"Переменная {name} должна быть положительным числом."
+                )
+            return value
+
+        candidate_k = read_positive_int("RAG_CANDIDATE_K", cls.candidate_k)
+        source_n = read_positive_int("RAG_SOURCE_N", cls.source_n)
+        if source_n > candidate_k:
+            raise ValueError(
+                "Переменная RAG_SOURCE_N не может превышать RAG_CANDIDATE_K."
+            )
         # Порог reranker: пустое значение или отсутствие переменной — используем значение по умолчанию.
         raw_min_score = os.environ.get("RAG_RERANKER_MIN_SCORE")
         if raw_min_score is None or not raw_min_score.strip():
@@ -89,5 +112,7 @@ class Settings:
             embedding_model=embedding_model,
             reranker_model=reranker_model,
             llm_gpu_layers=llm_gpu_layers,
+            candidate_k=candidate_k,
+            source_n=source_n,
             reranker_min_score=reranker_min_score,
         )
